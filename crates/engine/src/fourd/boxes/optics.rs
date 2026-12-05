@@ -8,6 +8,11 @@
 //! - else the turn with the least curl of the centre of mass over the bright disc of the binned
 //!   patterns, and the defocus and astigmatism SSB's guess finds with that turn.
 //!
+//! Either turn is known only to half a turn (the turn plus 180 degrees, with the defocus and
+//! astigmatism the other way, gives the same shifts and the same curl); which half is settled on
+//! the binned patterns by the centre of mass's integral agreeing in sign with the dark field
+//! ([`com::half_turn`]), and every copy's turn is put on that half.
+//!
 //! A value typed in a box's settings is used in place of the shared one by that box. Whichever box
 //! asks first works them out; the others wait for it and take the same.
 
@@ -46,6 +51,10 @@ pub struct Found {
     quick: Option<Arc<Found>>,
     /// Why the alignment could not be made, if it could not.
     pub failed: Option<String>,
+    /// The half turn, settled on the binned patterns: the turn (degrees, 0 to 360) the turns of
+    /// every copy are put near (the turn found, unless the test is sure it is the other half), and
+    /// how sure the test was (its t value; see [`com::half_turn`]).
+    pub half: (f64, f64),
 }
 
 impl Found {
@@ -61,22 +70,33 @@ impl Found {
     pub fn optics(&self, base: &Optics) -> Optics {
         if self.fits {
             let o = parallax::optics_of(self.m, base.semi_angle / self.radius, base);
-            return Optics { trefoil: base.trefoil, cs: base.cs, ..o };
+            return Optics { trefoil: base.trefoil, cs: base.cs, ..parallax::near_turn(o, self.half.0) };
         }
+        // SSB's guess was made with the settled turn.
         let kept = self.guessed().lock().unwrap();
         match kept.as_ref().filter(|(b, _)| same_base(b, base)) {
-            Some((_, g)) => Optics { turn: self.com, defocus: g.defocus, astig: g.astig, ..*base },
-            None => Optics { turn: self.com, ..*base },
+            Some((_, g)) => Optics { turn: self.com_turn(), defocus: g.defocus, astig: g.astig, ..*base },
+            None => Optics { turn: self.com_turn(), ..*base },
         }
     }
 
     /// The turn and mirroring alone (they need no calibration).
     pub fn turn(&self) -> (f64, bool) {
         if self.fits {
-            parallax::optics_of(self.m, 1.0, &unit()).turn
+            parallax::near_turn(parallax::optics_of(self.m, 1.0, &unit()), self.half.0).turn
         } else {
-            self.com
+            self.com_turn()
         }
+    }
+
+    /// The centre of mass's turn put on the settled half.
+    fn com_turn(&self) -> (f64, bool) {
+        (near(self.com.0, self.half.0), self.com.1)
+    }
+
+    /// Whether the half turn was settled surely (else it is the test's best guess).
+    pub fn half_sure(&self) -> bool {
+        self.half.1.abs() >= com::HALF_SURE
     }
 
     /// Whether the shared optics say a defocus without SSB's guess.
@@ -90,7 +110,7 @@ impl Found {
         if !self.needs_guess(base) {
             return Ok(());
         }
-        let start = Optics { turn: self.com, defocus: 0.0, astig: (0.0, 0.0), ..*base };
+        let start = Optics { turn: self.com_turn(), defocus: 0.0, astig: (0.0, 0.0), ..*base };
         let g = ssb::guess(prep, &start, stop, report)?;
         // Another box's guess made meanwhile is the one kept: both then show the same.
         let mut kept = self.guessed().lock().unwrap();
@@ -103,6 +123,12 @@ impl Found {
     fn guessed(&self) -> &Mutex<Option<(Optics, Optics)>> {
         self.quick.as_ref().map_or(&self.guess, |q| &q.guess)
     }
+}
+
+/// `turn` (degrees) or `turn` plus 180, whichever is nearer `to`, from 0 to 360.
+fn near(turn: f64, to: f64) -> f64 {
+    let d = (turn - to).rem_euclid(360.0);
+    if d > 90.0 && d < 270.0 { (turn + 180.0).rem_euclid(360.0) } else { turn.rem_euclid(360.0) }
 }
 
 fn unit() -> Optics {
@@ -122,13 +148,22 @@ pub fn base(scan: &Scan) -> Option<Optics> {
     Some(Optics { wavelength: ssb::wavelength_nm(volts), semi_angle: semi, step: step_nm, turn: (0.0, false), defocus: 0.0, astig: (0.0, 0.0), trefoil: (0.0, 0.0), cs: 0.0 })
 }
 
-/// The standard method's settings for `pm` of smoothing on this scan (in scan pixels: 2 when the
-/// step is not known), the shifts fitted with those astray weighted down.
+/// The least smoothing (scan pixels) when there is any: under a pixel it smooths nothing, and on a
+/// coarse scan the peak then locks onto the lattice (two WS2 scans taken at twice their step read
+/// 12 and 3.5 nm where the full scans read 23 and 6.4; at 1.25 pixels 23 and 6.0). Not more: the
+/// peak is placed on the unsmoothed correlation within the smoothing's reach, and at 1.5 or 2
+/// pixels noise there won on simulations with 2000 electrons a pattern.
+pub const SMOOTH_LEAST_PX: f64 = 1.25;
+
+/// The standard method's settings for `pm` of smoothing on this scan (in scan pixels, at least
+/// [`SMOOTH_LEAST_PX`]; 2 when the step is not known; 0 none), the shifts fitted with those
+/// astray weighted down.
 pub fn standard(scan: &Scan, pm: f64) -> parallax::Standard {
     let px = match base(scan) {
         Some(b) => pm.max(0.0) * 1e-3 / b.step,
         None => pm.max(0.0) / 40.0,
     };
+    let px = if px > 0.0 { px.max(SMOOTH_LEAST_PX) } else { 0.0 };
     parallax::Standard { smooth: px, smooth_finest: px, robust: true, ..Default::default() }
 }
 
@@ -202,12 +237,14 @@ pub fn found(scan: &Scan, full: bool, images: bool, stop: &Stop) -> Result<(Arc<
         *f.aligned.lock().unwrap() = Arc::downgrade(a);
         return Ok((f.clone(), Some(a.clone())));
     }
-    let com = match &quick {
-        Some(q) => q.com,
-        None => {
-            let cm = com::com_while(held, &Detector::ring(held.det, c[0], c[1], 0.0, r), stop)?;
-            com::best_turn(&cm.x, &cm.y, held.scan)
-        }
+    let cm = match &quick {
+        Some(_) => None,
+        None => Some(com::com_while(held, &Detector::ring(held.det, c[0], c[1], 0.0, r), stop)?),
+    };
+    let com = match (&quick, &cm) {
+        (Some(q), _) => q.com,
+        (_, Some(cm)) => com::best_turn(&cm.x, &cm.y, held.scan),
+        (None, None) => unreachable!(),
     };
     let (m, spread, ok) = match &a {
         Ok(a) => {
@@ -220,8 +257,19 @@ pub fn found(scan: &Scan, full: bool, images: bool, stop: &Stop) -> Result<(Arc<
         }
         Err(_) => ([[0.0; 2]; 2], f64::INFINITY, false),
     };
+    // The half turn: the binned copy's settled on the turn it uses (the fit's, else the centre of
+    // mass's), turned on half a turn only when the test is sure; the full-size copy takes it.
+    let half = match (&quick, &cm) {
+        (Some(q), _) => q.half,
+        (_, Some(cm)) => {
+            let turn = if ok { parallax::optics_of(m, 1.0, &unit()).turn } else { com };
+            let t = com::half_turn(&cm.x, &cm.y, &com::dark_share(held, c, r, mask, &cm.sum, stop)?, held.scan, turn);
+            ((turn.0 + if t <= -com::HALF_SURE { 180.0 } else { 0.0 }).rem_euclid(360.0), t)
+        }
+        (None, None) => unreachable!(),
+    };
     let aligned = a.as_ref().map_or_else(|_| Weak::new(), Arc::downgrade);
-    let f = Arc::new(Found { com, m, radius: r, spread, fits: ok, aligned: Mutex::new(aligned), guess: Mutex::new(None), quick, failed: a.as_ref().err().cloned() });
+    let f = Arc::new(Found { com, m, radius: r, spread, fits: ok, aligned: Mutex::new(aligned), guess: Mutex::new(None), quick, failed: a.as_ref().err().cloned(), half });
     let mut kept = slot.lock().unwrap();
     let f = match kept.as_ref() {
         Some(first) => {
@@ -257,16 +305,20 @@ mod tests {
     use crate::filters::{FilterError, NoChannels, Params, SlowReport, Value};
     use crate::fourd::boxes::made_up::{read_scan, tiny_file};
     use crate::fourd::boxes::{CentreOfMass, Parallax, Ssb};
-    use crate::fourd::parallax::tests::made_up;
+    use crate::fourd::parallax::tests::{made_up, made_up_dark, specimen};
     use crate::graph::{BoxDef, Data, In, Job, Made, Slot, Wired};
 
     /// The made-up scan of `parallax`'s tests (each disc pixel's image moved by `per_px` R(`turn`)
     /// k), with a convergence angle and step: 0.5 scan pixels a pattern pixel is 20 nm.
     fn scan(name: &str, per_px: f64, turn: f64) -> (Scan, std::path::PathBuf) {
+        scan_of(name, made_up(per_px, turn, &[]))
+    }
+
+    fn scan_of(name: &str, held: crate::fourd::Held) -> (Scan, std::path::PathBuf) {
         let path = tiny_file(name);
         let one = read_scan(&path);
         let mic = crate::fourd::Microscope { volts: Some(80e3), semi_angle: Some(0.02), step_m: Some(1e-10), defocus_m: None };
-        (Scan { held: Arc::new(made_up(per_px, turn, &[])), full: None, left_out: None, left_out_full: None, microscope: Arc::new(mic), ..one }, path)
+        (Scan { held: Arc::new(held), full: None, left_out: None, left_out_full: None, microscope: Arc::new(mic), ..one }, path)
     }
 
     /// A box run on the scan with settings `v`: the values its Auto settings took, and its note.
@@ -322,6 +374,54 @@ mod tests {
         let (_, again, _) = told(&CentreOfMass::centre(), &scan, &defaults(&CentreOfMass::centre()));
         assert_eq!(at(&again, CentreOfMass::TURN), turn);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// The correlation of two images.
+    fn correlation(a: &[f32], b: &[f32]) -> f64 {
+        let n = a.len() as f64;
+        let (ma, mb) = (a.iter().map(|v| *v as f64).sum::<f64>() / n, b.iter().map(|v| *v as f64).sum::<f64>() / n);
+        let (mut ab, mut aa, mut bb) = (0.0, 0.0, 0.0);
+        for (x, y) in a.iter().zip(b) {
+            let (x, y) = (*x as f64 - ma, *y as f64 - mb);
+            ab += x * y;
+            aa += x * x;
+            bb += y * y;
+        }
+        ab / (aa * bb).sqrt()
+    }
+
+    #[test]
+    fn the_half_turn_is_the_one_that_integrates_bright_where_the_dark_field_is() {
+        // The same shifts with the defocus either way: the turn 180 degrees apart; and with the
+        // dark field the other way round, the turn the other way too.
+        let specimen_image: Vec<f32> = (0..48 * 48).map(|i| specimen((i % 48) as f64, (i / 48) as f64) as f32).collect();
+        let mut turns = Vec::new();
+        for (k, (per_px, turn, dark)) in [(0.5, 30.0, 0.5), (-0.5, 30.0, 0.5), (0.5, 120.0, 0.5), (-0.5, 300.0, 0.5), (0.5, 30.0, -0.5)].into_iter().enumerate() {
+            let (scan, path) = scan_of(&format!("half{k}"), made_up_dark(per_px, turn, dark));
+            let (f, _) = found(&scan, false, false, &Stop::never()).unwrap();
+            assert!(f.fits && f.half_sure(), "{per_px} {turn}: fits {} t {}", f.fits, f.half.1);
+            // The centre of mass turned by the shared turn integrates to the specimen, bright
+            // where the dark field is.
+            let held = &scan.held;
+            let (c, r) = bright_disc(&held.mean, held.det).unwrap();
+            let cm = com::com(held, &Detector::ring(held.det, c[0], c[1], 0.0, r));
+            let (x, y) = com::turned(&cm.x, &cm.y, f.turn().0, f.turn().1);
+            let phase = com::integrate(&x, &y, held.scan);
+            let agree = correlation(&phase, &specimen_image) * dark.signum();
+            assert!(agree > 0.5, "{per_px} {turn} {dark}: {agree} at turn {:?}", f.turn());
+            // The optics say the same turn, and give back the fitted shifts.
+            let b = base(&scan).unwrap();
+            let o = f.optics(&b);
+            assert!((o.turn.0 - f.turn().0).abs() < 1e-9 && o.turn.1 == f.turn().1, "{:?} {:?}", o.turn, f.turn());
+            let m = parallax::shifts_of(&o, b.semi_angle / f.radius);
+            assert!((0..4).all(|i| (m[i / 2][i % 2] - f.m[i / 2][i % 2]).abs() < 1e-9), "{m:?} {:?}", f.m);
+            turns.push(f.turn().0);
+            let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        }
+        let apart = |a: f64, b: f64| (a - b).rem_euclid(360.0);
+        assert!((apart(turns[0], turns[1]) - 180.0).abs() < 2.0, "{turns:?}");
+        assert!((apart(turns[0], turns[4]) - 180.0).abs() < 2.0, "{turns:?}");
+        assert!((apart(turns[2], turns[0]) - 90.0).abs() < 2.0 || (apart(turns[2], turns[0]) - 270.0).abs() < 2.0, "{turns:?}");
     }
 
     #[test]

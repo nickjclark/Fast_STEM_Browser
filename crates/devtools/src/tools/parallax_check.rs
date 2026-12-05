@@ -83,7 +83,7 @@ pub fn main() {
     println!("microscope: {mic:?}");
     // The box's own settings: smoothing given in pm, the fit robust.
     if let (Some(pm), Some(step)) = (num("smooth_pm"), mic.step_m) {
-        set.smooth = pm * 1e-12 / step;
+        set.smooth = (pm * 1e-12 / step).max(1.25);
         set.smooth_finest = set.smooth;
         set.robust = true;
         println!("smoothing {pm} pm: {:.2} scan pixels, robust fit", set.smooth);
@@ -111,7 +111,7 @@ pub fn main() {
     // The optics the boxes share: the standard fit with the box's settings (80 pm of smoothing,
     // the robust fit) if its shifts fit, else the centre of mass's turn; on the binned copy, then
     // the full-size one from it.
-    let smooth = if step_nm.is_finite() { 0.08 / step_nm } else { 2.0 };
+    let smooth = if step_nm.is_finite() { (0.08 / step_nm).max(1.25) } else { 2.0 };
     let box_set = parallax::Standard { smooth, smooth_finest: smooth, robust: true, ..Default::default() };
     let t = Instant::now();
     let sa = parallax::align_with(h0, c0, r0, m0, Method::Standard, &box_set, None, &Stop::never());
@@ -122,6 +122,12 @@ pub fn main() {
             if ok {
                 shared = a.optics(&base);
             }
+            // The half turn, as the boxes settle it.
+            let th = com::half_turn(&cm.x, &cm.y, &com::dark_share(h0, c0, r0, m0, &cm.sum, &Stop::never()).unwrap(), h0.scan, shared.turn);
+            println!("half turn: t {th:+.1} for turn {:.1}", shared.turn.0);
+            if th <= -com::HALF_SURE {
+                shared = parallax::near_turn(shared, shared.turn.0 + 180.0);
+            }
             println!("shared, quick: fit {} (spread {spread:.2} px; {:.2} s): {}", if ok { "fits" } else { "does not fit" }, t.elapsed().as_secs_f64(), said(&shared));
             if let Some((h1, m1)) = copies.get(1).map(|c| (&c.1, c.2.as_deref())) {
                 let (c1, r1) = fourd::bright_disc(&fourd::mask::mean_without(&h1.mean, h1.det, m1), h1.det).unwrap();
@@ -129,7 +135,7 @@ pub fn main() {
                 let t = Instant::now();
                 let f = parallax::align_with(h1, c1, r1, m1, Method::Standard, &box_set, Some(a.m.map(|row| row.map(|v| v * k))), &Stop::never()).unwrap();
                 let (spread1, ok1) = f.fits();
-                let full_o = if ok1 { f.optics(&base) } else if ok { a.optics(&base) } else { shared };
+                let full_o = if ok1 { parallax::near_turn(f.optics(&base), shared.turn.0) } else { shared };
                 println!("shared, full: fit {} (spread {spread1:.2} px; {:.2} s): {}", if ok1 { "fits" } else { "does not fit" }, t.elapsed().as_secs_f64(), said(&full_o));
             }
         }

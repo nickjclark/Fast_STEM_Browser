@@ -97,13 +97,15 @@ pub fn main() {
     if let Some(parts) = parts.filter(|_| bin > 1 && full) {
         copies.push(("full", Arc::new(Held::full(cube.clone(), parts)), cube.mask_binned(1, cross)));
     }
-    let smooth = if step_nm.is_finite() { 0.08 / step_nm } else { 2.0 };
+    let smooth = if step_nm.is_finite() { (0.08 / step_nm).max(1.25) } else { 2.0 };
     let set = parallax::Standard { smooth, smooth_finest: smooth, robust: true, ..Default::default() };
     let mut seed: Option<[[f64; 2]; 2]> = None;
     // A shift matrix given (m=a,b,c,d, scan pixels of this scan per pattern pixel of the held
     // patterns) in place of the fitted one.
     let given: Option<Vec<f64>> = opts.get("m").map(|s| s.split(',').map(|v| v.parse().unwrap()).collect());
     let mut seed_bin = 1usize;
+    // The half turn, settled on the first copy as the boxes settle it, the others put on it.
+    let mut settled: Option<f64> = None;
     for (copy, h, mask) in &copies {
         let mask = mask.as_deref();
         let mean = fourd::mask::mean_without(&h.mean, h.det, mask);
@@ -119,6 +121,14 @@ pub fn main() {
         }
         let (spread, fits) = a.fits();
         let o = a.optics(&base);
+        let settle = *settled.get_or_insert_with(|| {
+            let cm = com::com(h, &Detector::ring(h.det, c[0], c[1], 0.0, r));
+            let turn = if fits { o.turn } else { com::best_turn(&cm.x, &cm.y, h.scan) };
+            let t = com::half_turn(&cm.x, &cm.y, &com::dark_share(h, c, r, mask, &cm.sum, &Stop::never()).unwrap(), h.scan, turn);
+            println!("{copy}: half turn: t {t:+.1} for turn {:.1}", turn.0);
+            (turn.0 + if t <= -com::HALF_SURE { 180.0 } else { 0.0 }).rem_euclid(360.0)
+        });
+        let o = parallax::near_turn(o, settle);
         let m = a.m;
         let edge = (0.5 * (m[0][0] * m[0][0] + m[0][1] * m[0][1] + m[1][0] * m[1][0] + m[1][1] * m[1][1])).sqrt() * a.radius;
         println!("{copy}: patterns {:?}, disc radius {r:.1} px, {} groups of {} px; aligned in {:.2} s; fit {} (spread {spread:.2} px, shift at the disc's edge {edge:.2} px): defocus {:.2} nm, A1 {:.2} nm at {:.0} deg, turn {:.1} deg{}",

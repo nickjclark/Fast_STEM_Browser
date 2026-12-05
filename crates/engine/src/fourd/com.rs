@@ -159,6 +159,104 @@ pub fn best_turn(x: &[f32], y: &[f32], scan: [usize; 2]) -> (f64, bool) {
     if mirrored.0 < plain.0 { (mirrored.1, true) } else { (plain.1, false) }
 }
 
+/// The dark field's inner edge, in bright-disc radii: what [`half_turn`] compares with.
+pub const DARK_FROM: f64 = 1.15;
+
+/// How sure [`half_turn`] must be (its t value) to call the half turn settled.
+pub const HALF_SURE: f64 = 3.0;
+
+/// Which half turn is right: a turn and the same turn plus 180 degrees leave the same curl and
+/// integrate to images of opposite sign, and only one has the specimen's potential positive. For
+/// a thin specimen the centre of mass is the gradient of the potential blurred by the probe's
+/// intensity, and the dark field (the share of the counts outside the bright disc) is the
+/// scattering blurred by the same intensity, so the integrated centre of mass and the dark field
+/// agree in sign at every spatial frequency, whatever the defocus (Varnavides et al. 2023 settle
+/// the half turn by the phase being positive on the specimen). Both are band-passed (Gaussians of
+/// 1 and 12 pixels) and compared in 4 x 4 blocks of the scan. Returns the t value of the blocks'
+/// correlations: positive for `turn` (the field turned by it, as [`turned`]), negative for half a
+/// turn on; within [`HALF_SURE`] of 0, not sure. `dark` is the reference image (one value per
+/// scan position).
+pub fn half_turn(x: &[f32], y: &[f32], dark: &[f32], scan: [usize; 2], turn: (f64, bool)) -> f64 {
+    let [h, w] = scan;
+    if h < 8 || w < 8 || dark.len() != h * w {
+        return 0.0;
+    }
+    let (tx, ty) = turned(x, y, turn.0, turn.1);
+    let phase = integrate(&tx, &ty, scan);
+    let hi = 12f64.min(h.min(w) as f64 / 8.0).max(2.0);
+    let band = |v: &[f32]| -> Vec<f64> {
+        let mean = v.iter().map(|a| *a as f64).sum::<f64>() / v.len() as f64;
+        let c: Vec<f64> = v.iter().map(|a| if a.is_finite() { *a as f64 - mean } else { 0.0 }).collect();
+        let (a, b) = (blur(&c, h, w, 1.0), blur(&c, h, w, hi));
+        a.iter().zip(&b).map(|(a, b)| a - b).collect()
+    };
+    let (p, d) = (band(&phase), band(dark));
+    let k = if h.min(w) >= 32 { 4 } else { 2 };
+    let corrs: Vec<f64> = (0..k * k).map(|b| {
+        let (r0, r1, c0, c1) = ((b / k) * h / k, (b / k + 1) * h / k, (b % k) * w / k, (b % k + 1) * w / k);
+        let mut s = [0f64; 5];
+        for r in r0..r1 {
+            for c in c0..c1 {
+                let (u, v) = (p[r * w + c], d[r * w + c]);
+                s[0] += u;
+                s[1] += v;
+                s[2] += u * u;
+                s[3] += v * v;
+                s[4] += u * v;
+            }
+        }
+        let n = ((r1 - r0) * (c1 - c0)) as f64;
+        let (cu, cv, cuv) = (s[2] - s[0] * s[0] / n, s[3] - s[1] * s[1] / n, s[4] - s[0] * s[1] / n);
+        if cu > 0.0 && cv > 0.0 { cuv / (cu * cv).sqrt() } else { 0.0 }
+    }).collect();
+    let n = corrs.len() as f64;
+    let mean = corrs.iter().sum::<f64>() / n;
+    let sd = (corrs.iter().map(|c| (c - mean).powi(2)).sum::<f64>() / (n - 1.0)).sqrt();
+    if sd > 0.0 { mean / (sd / n.sqrt()) } else if mean != 0.0 { mean.signum() * f64::INFINITY } else { 0.0 }
+}
+
+/// The share of each pattern's counts outside the bright disc (from [`DARK_FROM`] radii), what
+/// the half turn is settled against; with no counts there (a detector no bigger than the disc),
+/// minus the bright disc's counts `disc` (the counts the specimen scatters out of it).
+pub fn dark_share(held: &Held, c: [f64; 2], r: f64, mask: Option<&[bool]>, disc: &[f32], stop: &Stop) -> Result<Vec<f32>, String> {
+    let all = Detector { pixels: (0..(held.det[0] * held.det[1]) as u32).map(|p| (p, 1.0)).collect() }.without(mask);
+    let out = Detector::ring(held.det, c[0], c[1], DARK_FROM * r, f64::INFINITY).without(mask);
+    let imgs = held.images_while(&[&out.pixels, &all.pixels], stop)?;
+    let (dark, total) = (&imgs[0], &imgs[1]);
+    let (sd, st) = (dark.iter().map(|v| *v as f64).sum::<f64>(), total.iter().map(|v| *v as f64).sum::<f64>());
+    if out.pixels.is_empty() || !(sd > 1e-4 * st) {
+        return Ok(disc.iter().map(|v| -v).collect());
+    }
+    Ok(dark.iter().zip(total).map(|(d, t)| if *t > 0.0 { d / t } else { f32::NAN }).collect())
+}
+
+/// A Gaussian blur of `sigma` pixels, rows then columns, each point divided by the kernel's share
+/// inside the grid (so the edges are not darkened).
+fn blur(v: &[f64], h: usize, w: usize, sigma: f64) -> Vec<f64> {
+    let r = (3.0 * sigma).ceil() as i64;
+    let k: Vec<f64> = (-r..=r).map(|i| (-(i * i) as f64 / (2.0 * sigma * sigma)).exp()).collect();
+    let pass = |v: &[f64], along_rows: bool| -> Vec<f64> {
+        let (n, len) = if along_rows { (h, w) } else { (w, h) };
+        let mut out = vec![0f64; h * w];
+        for line in 0..n {
+            let at = |i: usize| if along_rows { line * w + i } else { i * w + line };
+            for i in 0..len {
+                let (mut s, mut wt) = (0.0, 0.0);
+                for (j, kv) in k.iter().enumerate() {
+                    let q = i as i64 + j as i64 - r;
+                    if q >= 0 && q < len as i64 {
+                        s += kv * v[at(q as usize)];
+                        wt += kv;
+                    }
+                }
+                out[at(i)] = s / wt;
+            }
+        }
+        out
+    };
+    pass(&pass(v, true), false)
+}
+
 /// The phase whose gradient is the field (x, y) on a `scan` grid: integrated in Fourier space,
 /// with the grid mirrored both ways first so its edges join smoothly.
 pub fn integrate(x: &[f32], y: &[f32], scan: [usize; 2]) -> Vec<f32> {
@@ -314,6 +412,40 @@ mod tests {
         // Too small a scan, or no field: no turn.
         assert_eq!(best_turn(&[0.0; 4], &[0.0; 4], [2, 2]), (0.0, false));
         assert_eq!(best_turn(&vec![0.0; 64], &vec![0.0; 64], [8, 8]), (0.0, false));
+    }
+
+    #[test]
+    fn the_half_turn_is_the_one_whose_integral_agrees_with_the_dark_field() {
+        // Positive bumps (atoms) on a 64 x 64 grid: the field their gradient, the dark field the
+        // bumps blurred, with a little noise.
+        let scan = [64usize, 64usize];
+        let atoms: Vec<(f32, f32)> = (0..40).map(|i| (((i * 37) % 61) as f32 + 1.5, ((i * 53) % 59) as f32 + 2.5)).collect();
+        let v = |r: f32, c: f32, s: f32| atoms.iter().map(|(ar, ac)| (-((r - ar).powi(2) + (c - ac).powi(2)) / (2.0 * s * s)).exp()).sum::<f32>();
+        let (mut gx, mut gy, mut dark) = (Vec::new(), Vec::new(), Vec::new());
+        for r in 0..64 {
+            for c in 0..64 {
+                let (rf, cf) = (r as f32, c as f32);
+                gx.push((v(rf, cf + 0.01, 1.5) - v(rf, cf - 0.01, 1.5)) / 0.02);
+                gy.push((v(rf + 0.01, cf, 1.5) - v(rf - 0.01, cf, 1.5)) / 0.02);
+                dark.push(0.02 + 0.01 * v(rf, cf, 2.0) + (((r * 7919 + c * 104729) % 1000) as f32 / 1000.0 - 0.5) * 0.004);
+            }
+        }
+        let undark: Vec<f32> = dark.iter().map(|d| -d).collect();
+        for deg in [0.0f64, 40.0, 135.0, 250.0, 330.0] {
+            for mirror in [false, true] {
+                // What the detector sees: the field turned by -deg, then swapped if mirrored.
+                let (s, c) = ((-deg).to_radians().sin() as f32, (-deg).to_radians().cos() as f32);
+                let (tx, ty): (Vec<f32>, Vec<f32>) = gx.iter().zip(&gy).map(|(a, b)| (c * a - s * b, s * a + c * b)).map(|(a, b)| if mirror { (b, a) } else { (a, b) }).unzip();
+                let right = half_turn(&tx, &ty, &dark, scan, (deg, mirror));
+                let wrong = half_turn(&tx, &ty, &dark, scan, (deg + 180.0, mirror));
+                assert!(right > HALF_SURE && wrong < -HALF_SURE, "{deg} {mirror}: {right} {wrong}");
+                // A dark field the other way round says the other half.
+                assert!(half_turn(&tx, &ty, &undark, scan, (deg, mirror)) < -HALF_SURE);
+            }
+        }
+        // Nothing to go on: not sure.
+        let flat = vec![0.02f32; 64 * 64];
+        assert_eq!(half_turn(&gx, &gy, &flat, scan, (0.0, false)), 0.0);
     }
 
     #[test]

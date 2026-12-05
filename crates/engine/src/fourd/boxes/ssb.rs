@@ -402,10 +402,12 @@ mod tests {
         let (made, _) = run_on(&scan, &settings(f64::NAN, 0.0, 0), Pass::Full, &Slot::default(), Some(&report));
         let got = phase(made.unwrap());
         // The probe is in focus: the parallax shifts are too small to say the turn, which is the
-        // centre of mass's.
+        // centre of mass's, or that and half a turn, whichever the dark field says.
         let (found, _) = optics::found(&scan, false, false, &Stop::never()).unwrap();
         let cm = crate::fourd::com::com(&held, &crate::fourd::Detector::ring(held.det, c[0], c[1], 0.0, r));
-        assert!(!found.fits && found.turn() == crate::fourd::com::best_turn(&cm.x, &cm.y, held.scan));
+        let best = crate::fourd::com::best_turn(&cm.x, &cm.y, held.scan);
+        let off = (found.turn().0 - best.0).rem_euclid(180.0);
+        assert!(!found.fits && found.turn().1 == best.1 && (off < 1e-9 || off > 180.0 - 1e-9), "{:?} {best:?}", found.turn());
         let turn = found.turn();
         let prep = ssb::prepare(&held, [c[0], c[1]], r, None, &Stop::never()).unwrap();
         let want: Vec<f32> = ssb::run(&prep, &Optics { turn, ..optics(&scan, 0.0) }, &Stop::never()).unwrap().iter().map(|v| v.arg()).collect();

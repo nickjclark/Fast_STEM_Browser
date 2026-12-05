@@ -113,6 +113,11 @@ impl Parallax {
             }
             _ => String::new(),
         };
+        // The dark field too weak to say which half turn (see `com::half_turn`).
+        let warn = match &first.shared {
+            Some(f) if !f.half_sure() => warn + "; turn may be 180° out",
+            _ => warn,
+        };
         let text = match o {
             Some(o) => format!("Defocus {:.1} nm, A1 {:.1} nm at {:.0}°, turn {:.0}°{}", o.defocus, o.astig.0, o.astig.1, o.turn.0, if o.turn.1 { ", mirrored" } else { "" }),
             None => {

@@ -1139,7 +1139,7 @@ pub(crate) mod tests {
     use super::*;
 
     /// The specimen: soft bumps, and a point (a bump of 0.5 pixels) at (23.3, 20.6), away from them.
-    fn specimen(x: f64, y: f64) -> f64 {
+    pub(crate) fn specimen(x: f64, y: f64) -> f64 {
         let bump = |cx: f64, cy: f64, s: f64| (-((x - cx).powi(2) + (y - cy).powi(2)) / (2.0 * s * s)).exp();
         bump(10.0, 12.0, 2.0) + 0.8 * bump(36.0, 9.0, 3.0) + 0.6 * bump(14.0, 37.0, 1.5) + 0.9 * bump(38.0, 34.0, 2.5) + 0.5 * bump(28.0, 41.0, 1.8) + bump(23.3, 20.6, 0.5)
     }
@@ -1152,8 +1152,20 @@ pub(crate) mod tests {
         made_up_by([[per_px * c, -per_px * s], [per_px * s, per_px * c]], left_out)
     }
 
+    /// [`made_up`] with a dark field: the pixels outside the disc (from 9 pixels) count 10 times 1
+    /// plus `dark` times the specimen, so that it is where the specimen scatters (`dark` > 0) or
+    /// where it does not.
+    pub(crate) fn made_up_dark(per_px: f64, turn: f64, dark: f64) -> Held {
+        let (c, s) = (turn.to_radians().cos(), turn.to_radians().sin());
+        made_up_with([[per_px * c, -per_px * s], [per_px * s, per_px * c]], &[], dark)
+    }
+
     /// [`made_up`] with each disc pixel's image moved by `m` k.
     fn made_up_by(m: [[f64; 2]; 2], left_out: &[usize]) -> Held {
+        made_up_with(m, left_out, 0.0)
+    }
+
+    fn made_up_with(m: [[f64; 2]; 2], left_out: &[usize], dark: f64) -> Held {
         let (scan, det) = ([48usize, 48usize], [24usize, 24usize]);
         let n = scan[0] * scan[1];
         let mut data = vec![1f32; det[0] * det[1] * n];
@@ -1164,6 +1176,12 @@ pub(crate) mod tests {
                 continue;
             }
             if k[0].hypot(k[1]) >= 8.0 {
+                if dark != 0.0 && k[0].hypot(k[1]) >= 9.0 {
+                    for i in 0..n {
+                        let (x, y) = ((i % scan[1]) as f64, (i / scan[1]) as f64);
+                        data[p * n + i] = (10.0 * (1.0 + dark * specimen(x, y))) as f32;
+                    }
+                }
                 continue;
             }
             let sh = apply(m, k);
