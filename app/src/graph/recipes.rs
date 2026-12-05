@@ -1113,10 +1113,19 @@ impl LayerPanel {
 
 
     /// Puts back a file's whole recipe, as undo had it. What the picture shows stays unless its
-    /// box is gone: it goes to what that box read, and so does the selection.
+    /// box is gone: it goes to what that box read, and so does the selection. A box whose
+    /// settings go back is shown by the output it was shown by then (Rebuild undone shows the
+    /// maps again, not the rebuilt data).
     pub(crate) fn set_recipe(&mut self, file: u64, mut recipe: Recipe) {
         let Some(now) = self.book.recipes.get(&file) else { return };
-        recipe.show(survivor(now, &recipe, now.shown().cloned()));
+        let mut shown = survivor(now, &recipe, now.shown().cloned());
+        if let (Some(s), Some(then)) = (shown.as_ref(), recipe.shown()) {
+            let changed = now.graph().node(s.node).map(|n| &n.v) != recipe.graph().node(s.node).map(|n| &n.v);
+            if then.node == s.node && then.output != s.output && changed {
+                shown = Some(then.clone());
+            }
+        }
+        recipe.show(shown);
         let selected = self.pick.selected.filter(|id| *id != super::ORIGINAL).filter(|id| recipe.graph().node(BoxId(*id)).is_none());
         let then = selected.and_then(|id| {
             let node = now.graph().node(BoxId(id))?;

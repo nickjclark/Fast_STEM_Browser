@@ -385,6 +385,30 @@ fn pca_steps() -> Vec<Act> {
             let (Some(file), Some(pca)) = (a.layers.file_on_screen().map(|f| f.0), box_of(a, "spectrum_pca")) else { return false };
             a.layers.box_params(file, pca).is_some_and(|v| v[SpectrumReduce::TICKED].numbers() == [1, 2] && v[SpectrumReduce::REBUILD].choice() == 0)
         }),
+        // Rebuild on, then Undo: Rebuild goes off and the picture is the third map again.
+        Do(|a, _, ev| {
+            let id = a.layers.bar_id().map_or(0, |b| b.0);
+            ev.extend(click_events_stay(pos(&format!("box_rebuild:{id}"))));
+        }),
+        Wait(20),
+        Settled,
+        Wait(40),
+        Settled,
+        Check("Rebuild turns the rebuild on, from components 1 and 2", |a, _| {
+            let (Some(file), Some(pca)) = (a.layers.file_on_screen().map(|f| f.0), box_of(a, "spectrum_pca")) else { return false };
+            a.layers.box_params(file, pca).is_some_and(|v| v[SpectrumReduce::TICKED].numbers() == [1, 2] && v[SpectrumReduce::REBUILD].choice() == 1)
+        }),
+        Events(key(egui::Key::Z, true)),
+        Wait(12),
+        Settled,
+        Wait(20),
+        Settled,
+        Check("Undo turns Rebuild off and shows the third component's map and spectrum again", |a, st| {
+            let (Some(file), Some(pca)) = (a.layers.file_on_screen().map(|f| f.0), box_of(a, "spectrum_pca")) else { return false };
+            let off = a.layers.box_params(file, pca).is_some_and(|v| v[SpectrumReduce::TICKED].numbers() == [1, 2] && v[SpectrumReduce::REBUILD].choice() == 0);
+            let picture = matches!((picture(a), stored(st, "map", 2)), (Some(p), Some(w)) if near(&p, w));
+            off && picture && a.spectrum_comps_shown() && curve_is(a, 2, stored(st, "spectrum", 2))
+        }),
         Events(key(egui::Key::Z, true)),
         Wait(12),
         Settled,
