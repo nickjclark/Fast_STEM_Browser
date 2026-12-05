@@ -147,8 +147,6 @@ impl BoxDef for Ssb {
     }
     fn params(&self, _: &[Vec<Feed>]) -> Vec<ParamDef> {
         let auto = |min: f64, max: f64, unit: &'static str| Kind::Auto { min, max, log: false, int: false, unit: Unit::Text(unit) };
-        let num = |min: f64, max: f64, unit: &'static str| Kind::Num { min, max, log: false, int: false, unit: Unit::Text(unit) };
-        let angle = Kind::Num { min: -180.0, max: 180.0, log: false, int: false, unit: Unit::Text("°") };
         vec![
             ParamDef { label: "Beam energy", kind: auto(10.0, 1000.0, "kV"), default: Value::Num(f64::NAN), show_if: None },
             ParamDef { label: "Convergence", kind: auto(1.0, 100.0, "mrad"), default: Value::Num(f64::NAN), show_if: None },
@@ -156,9 +154,9 @@ impl BoxDef for Ssb {
             ParamDef { label: "Defocus", kind: auto(-1000.0, 1000.0, "nm"), default: Value::Num(f64::NAN), show_if: None },
             ParamDef { label: "A1", kind: auto(-1000.0, 1000.0, "nm"), default: Value::Num(f64::NAN), show_if: None },
             ParamDef { label: "A1 angle", kind: auto(-180.0, 180.0, "°"), default: Value::Num(f64::NAN), show_if: None },
-            ParamDef { label: "A2", kind: num(-10000.0, 10000.0, "nm"), default: Value::Num(0.0), show_if: None },
-            ParamDef { label: "A2 angle", kind: angle, default: Value::Num(0.0), show_if: None },
-            ParamDef { label: "Cs", kind: num(-10000.0, 10000.0, "µm"), default: Value::Num(0.0), show_if: None },
+            ParamDef { label: "A2", kind: auto(-10000.0, 10000.0, "nm"), default: Value::Num(f64::NAN), show_if: None },
+            ParamDef { label: "A2 angle", kind: auto(-180.0, 180.0, "°"), default: Value::Num(f64::NAN), show_if: None },
+            ParamDef { label: "Cs", kind: auto(-10000.0, 10000.0, "µm"), default: Value::Num(f64::NAN), show_if: None },
             ParamDef { label: "Turn", kind: Kind::Auto { min: 0.0, max: 360.0, log: false, int: false, unit: Unit::Text("°") }, default: Value::Num(f64::NAN), show_if: None },
             ParamDef { label: "Mirror", kind: Kind::Flags(&["Mirror"]), default: Value::Choice(0), show_if: None },
             ParamDef { label: "Guess", kind: Kind::Points, default: Value::Weights(Vec::new()), show_if: None },
@@ -201,8 +199,8 @@ impl BoxDef for Ssb {
             turn: (0.0, false),
             defocus: 0.0,
             astig: (0.0, 0.0),
-            trefoil: (Self::num(v, Self::A2), Self::num(v, Self::A2_ANGLE)),
-            cs: Self::num(v, Self::CS) * 1e3,
+            trefoil: (typed(Self::A2).unwrap_or(0.0), typed(Self::A2_ANGLE).unwrap_or(0.0)),
+            cs: typed(Self::CS).unwrap_or(0.0) * 1e3,
         };
         // The shared optics, and whether they are the parallax fit's.
         let shared = |full: bool| -> Result<(Optics, bool), FilterError> {
@@ -235,18 +233,22 @@ impl BoxDef for Ssb {
         };
         let quick = if all_typed { None } else { Some(shared(false)?) };
         let (mut optics, mut auto) = chosen(quick.map(|s| s.0));
-        // Defocus and A1 on Auto, from the parallax fit: refined by SSB's own signal, from the
+        // Defocus and A1 on Auto, from the parallax fit: refined by SSB's own signal (A2 and Cs too
+        // when they are on Auto), from the
         // fit's and with the turn as used (the one kept if made from the same).
         let refines = quick.is_some_and(|s| s.1) && [Self::DEFOCUS, Self::A1, Self::A1_ANGLE].iter().all(|i| typed(*i).is_none());
+        let higher_auto = [Self::A2, Self::A2_ANGLE, Self::CS].iter().all(|i| typed(*i).is_none());
         let mut refined: Option<(Optics, Optics)> = None;
         if refines {
             let start = optics;
             let r = match last.refined.filter(|r| r.0 == first.held && r.1 == start) {
                 Some(r) => r.2,
+                // A2 and Cs on Auto too: every term fitted, as Guess does; else they are held.
+                None if higher_auto => reporting(progress, note, || ssb::guess(&first.prep, &start, stop, &|fr| crate::fourd::report(fr, "Refining the probe"))).map_err(failed)?,
                 None => reporting(progress, note, || ssb::refine(&first.prep, &start, stop, &|fr| crate::fourd::report(fr, "Refining the probe"))).map_err(failed)?,
             };
             last.refined = Some((first.held, start, r));
-            optics = Optics { defocus: r.defocus, astig: r.astig, ..optics };
+            optics = Optics { defocus: r.defocus, astig: r.astig, trefoil: r.trefoil, cs: r.cs, ..optics };
             for t in auto.iter_mut() {
                 t.1 = match t.0 {
                     Self::DEFOCUS => r.defocus,
@@ -254,6 +256,9 @@ impl BoxDef for Ssb {
                     Self::A1_ANGLE => r.astig.1,
                     _ => t.1,
                 };
+            }
+            if higher_auto {
+                auto.extend([(Self::A2, r.trefoil.0), (Self::A2_ANGLE, r.trefoil.1), (Self::CS, r.cs * 1e-3)]);
             }
             refined = Some((start, r));
         }

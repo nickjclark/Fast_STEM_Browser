@@ -648,8 +648,8 @@ fn box_steps() -> Vec<Act> {
         Check("one Undo takes back what the guess wrote and nothing else", |a, _| {
             let Some(s) = box_of(a, "ssb") else { return false };
             let count = matches!(setting(a, s, Ssb::GUESS), Some(Value::Weights(w)) if w.first() == Some(&1.0));
-            // Defocus and A1 back on Auto, A2 and Cs at 0.
-            let back = [Ssb::DEFOCUS, Ssb::A1].iter().all(|i| setting(a, s, *i).is_some_and(|v| v.num().is_nan())) && [Ssb::A2, Ssb::CS].iter().all(|i| setting(a, s, *i).is_some_and(|v| v.num() == 0.0));
+            // Defocus, A1, A2 and Cs back on Auto.
+            let back = [Ssb::DEFOCUS, Ssb::A1, Ssb::A2, Ssb::CS].iter().all(|i| setting(a, s, *i).is_some_and(|v| v.num().is_nan()));
             count && back
         }),
         // A pattern's profiles: Mean pattern, then Pattern profile, shown as a plot.
