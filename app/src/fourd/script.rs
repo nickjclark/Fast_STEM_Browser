@@ -86,7 +86,7 @@ fn expected(a: &App) -> Option<Vec<f32>> {
         None => (scan.held.clone(), scan.left_out.clone()),
     };
     let placed = match detector(a) {
-        Some((_, params)) => VirtualDetector::placed(&params, &scan.held).ok()?,
+        Some((_, params)) => VirtualDetector::placed(&params, &scan).ok()?,
         None => None,
     };
     match placed {
@@ -262,11 +262,11 @@ fn steps() -> Vec<Act> {
         }),
         Wait(10),
         Settled,
-        Check("BF is the detector and the ring is on the disc", |a, _| matches!((detector(a), scan_of(a)), (Some((_, v)), Some(s)) if VirtualDetector::choice(&v) == 1 && matches!(VirtualDetector::placed(&v, &s.held), Ok(Some(DetShape::Ring { .. }))))),
+        Check("BF is the detector and the ring is on the disc", |a, _| matches!((detector(a), scan_of(a)), (Some((_, v)), Some(s)) if VirtualDetector::choice(&v) == 1 && matches!(VirtualDetector::placed(&v, &s), Ok(Some(DetShape::Ring { .. }))))),
         // Its rim dragged outward, with the Gaussian still on top.
         Do(|a, st, ev| {
             let (Some((_, v)), Some(s)) = (detector(a), scan_of(a)) else { return };
-            let Ok(Some(DetShape::Ring { c, r1, .. })) = VirtualDetector::placed(&v, &s.held) else { return };
+            let Ok(Some(DetShape::Ring { c, r1, .. })) = VirtualDetector::placed(&v, &s) else { return };
             st.insert("radius", vec![r1 as f32]);
             let (from, to) = (on_pattern(a, c[0] + r1, c[1]), on_pattern(a, c[0] + r1 + 12.0, c[1]));
             ev.extend(drag_events(from, to, 20));
@@ -276,7 +276,7 @@ fn steps() -> Vec<Act> {
         Check("dragging the rim sets the detector to a disc, larger", |a, st| {
             let (Some((_, v)), Some(s)) = (detector(a), scan_of(a)) else { return false };
             let was = st.get("radius").and_then(|r| r.first().copied()).unwrap_or(f32::MAX);
-            matches!(VirtualDetector::placed(&v, &s.held), Ok(Some(DetShape::Ring { r1, .. })) if r1 as f32 > was + 5.0) && VirtualDetector::choice(&v) == 5
+            matches!(VirtualDetector::placed(&v, &s), Ok(Some(DetShape::Ring { r1, .. })) if r1 as f32 > was + 5.0) && VirtualDetector::choice(&v) == 5
         }),
                 Check("and the picture is the engine's for that disc", is_engines),
         // One Undo step puts the ring back where the drag began.
@@ -339,7 +339,7 @@ fn steps() -> Vec<Act> {
         Do(|a, st, ev| {
             st.insert("blurred", picture(a).unwrap_or_default());
             let (Some((_, v)), Some(s)) = (detector(a), scan_of(a)) else { return };
-            let Ok(Some(DetShape::Ring { c, r1, .. })) = VirtualDetector::placed(&v, &s.held) else { return };
+            let Ok(Some(DetShape::Ring { c, r1, .. })) = VirtualDetector::placed(&v, &s) else { return };
             let (from, to) = (on_pattern(a, c[0] + r1, c[1]), on_pattern(a, c[0] + r1 + 12.0, c[1]));
             ev.extend(drag_events(from, to, 20));
         }),
@@ -610,8 +610,10 @@ fn box_steps() -> Vec<Act> {
             // What the maths gives for the finest copy's mean pattern, about its bright disc.
             if let Some(s) = scan_of(a) {
                 let h = s.full.as_ref().unwrap_or(&s.held);
-                if let Some((c, _)) = fsb_engine::fourd::bright_disc(&h.mean, h.det) {
-                    let p = fsb_engine::fourd::profile::polar(&h.mean, h.det, 1.0, c, None);
+                // The mean pattern with the pixels left out filled, as the box makes it.
+                let mean = fsb_engine::fourd::mask::mean_without(&h.mean, h.det, s.mask_of(h));
+                if let Some((c, _)) = fsb_engine::fourd::bright_disc(&mean, h.det) {
+                    let p = fsb_engine::fourd::profile::polar(&mean, h.det, 1.0, c, None);
                     st.insert("radial", p.radial_profile(None).iter().map(|v| v.map_or(f32::NAN, |v| v as f32)).collect());
                     st.insert("angular", p.angle_profile(None).iter().map(|v| v.map_or(f32::NAN, |v| v as f32)).collect());
                 }

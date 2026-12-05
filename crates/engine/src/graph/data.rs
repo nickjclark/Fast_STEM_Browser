@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use crate::fourd::mask::{Cross, Fill, Marks, mean_without};
 use crate::fourd::{Cube, Held, Microscope};
 use crate::filters::{ImageInfo, Params, Plane, PlaneData, Shading};
 use crate::n2v::filter::Model;
@@ -215,18 +216,41 @@ pub struct Scan {
     pub held: Arc<Held>,
     /// The full-size patterns, when `held` is binned: read from the file or packed in memory.
     pub full: Option<Arc<Held>>,
-    /// Pattern pixels to leave out (hot pixels, the detector's cross). Leaving them out changes
-    /// no data.
+    /// Pattern pixels to leave out (the file's mask, the detector's cross, hot and blinking
+    /// pixels): every step leaves them out. Leaving them out changes no data.
     pub left_out: Option<Arc<Vec<bool>>>,
     /// The same for the full-size patterns.
     pub left_out_full: Option<Arc<Vec<bool>>>,
-    /// The width in pixels of the cross a Merlin Quad's raw frames have no mask for, left out of
-    /// the patterns; None when there is none.
-    pub cross: Option<usize>,
+    /// What each pixel of the finest patterns is left out for, to show on the pattern.
+    pub marks: Option<Arc<Marks>>,
+    /// The cross left out, in full pattern pixels; None when there is none.
+    pub cross: Option<Cross>,
     /// The file: step sizes, its own marked pixels, and the patterns at full size.
     pub cube: Arc<Cube>,
     /// The microscope's settings, which SSB reads.
     pub microscope: Arc<Microscope>,
+}
+
+impl Scan {
+    /// The pixels left out of patterns `held` (the held copy or the full-size one).
+    pub fn mask_of(&self, held: &Held) -> Option<&[bool]> {
+        let per = held.det[0] * held.det[1];
+        if self.full.as_ref().is_some_and(|f| f.id() == held.id()) {
+            return self.left_out_full.as_deref().map(|m| m.as_slice()).filter(|m| m.len() == per);
+        }
+        self.left_out.as_deref().map(|m| m.as_slice()).filter(|m| m.len() == per)
+    }
+
+    /// The held copy's mean pattern with the pixels left out filled from their neighbours, for
+    /// finding the bright disc.
+    pub fn disc_mean(&self) -> Vec<f32> {
+        mean_without(&self.held.mean, self.held.det, self.mask_of(&self.held))
+    }
+
+    /// How to fill the pixels left out of patterns `held`, if any are.
+    pub fn fill_of(&self, held: &Held) -> Option<Fill> {
+        self.mask_of(held).filter(|m| m.iter().any(|v| *v)).map(|m| Fill::of(m, held.det))
+    }
 }
 
 /// Curves along one axis: a summed spectrum, the spectra of PCA's components, a pattern's radial

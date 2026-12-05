@@ -12,6 +12,7 @@ pub mod fft_edges;
 pub mod fft_speed;
 pub mod fourd_check;
 pub mod fourd_full_check;
+pub mod fourd_mask_check;
 pub mod fourd_reduce_check;
 pub mod fourd_ui_costs;
 pub mod gpa_check;
@@ -48,6 +49,7 @@ pub const ALL: &[(&str, fn())] = &[
     ("fft_speed", fft_speed::main),
     ("fourd_check", fourd_check::main),
     ("fourd_full_check", fourd_full_check::main),
+    ("fourd_mask_check", fourd_mask_check::main),
     ("fourd_reduce_check", fourd_reduce_check::main),
     ("fourd_ui_costs", fourd_ui_costs::main),
     ("gpa_check", gpa_check::main),

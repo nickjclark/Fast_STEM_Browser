@@ -217,7 +217,7 @@ impl FourDReduce {
         let mask = if region == 0 {
             base.map(|b| b.to_vec())
         } else {
-            let (c, r) = bright_disc(&held.mean, held.det).ok_or_else(|| FilterError::Msg("No bright disc".into()))?;
+            let (c, r) = bright_disc(&crate::fourd::mask::mean_without(&held.mean, held.det, base), held.det).ok_or_else(|| FilterError::Msg("No bright disc".into()))?;
             Self::region_mask(region, base, held.det, c, r)
         };
         // The full-size patterns are binned further only where the sums would not fit in memory.
@@ -284,7 +284,12 @@ impl FourDReduce {
             Data::Image(Image { data: r.patterns.concat().into(), w, h, frames: r.patterns.len(), part, info: Arc::new(info), values: self.pattern_values() })
         });
         let rebuilt = want(2).then(|| match Self::rebuild(v) {
-            Some(n) => Data::FourD(Scan { held: Arc::new(r.rebuilt(n.min(k.max(1)))), full: None, left_out: None, left_out_full: None, ..scan.clone() }),
+            Some(n) => {
+                // The pixels left out stay left out: they are 0 in every rebuilt pattern.
+                let held = Arc::new(r.rebuilt(n.min(k.max(1))));
+                let left_out = scan.marks.as_ref().and_then(|m| m.on(held.det, held.bin)).map(Arc::new);
+                Data::FourD(Scan { held, full: None, left_out, left_out_full: None, ..scan.clone() })
+            }
             None => Data::FourD(scan.clone()),
         });
         vec![maps, patterns, rebuilt]
@@ -451,7 +456,7 @@ mod tests {
     /// The pixels an Inside or Outside disc keeps, worked out from the detector's own disc and ring.
     fn kept_by(scan: &Scan, region: usize) -> Vec<bool> {
         let held = &scan.held;
-        let (c, r) = bright_disc(&held.mean, held.det).unwrap();
+        let (c, r) = bright_disc(&scan.disc_mean(), held.det).unwrap();
         let det = if region == 1 { Detector::ring(held.det, c[0], c[1], 0.0, r) } else { Detector::ring(held.det, c[0], c[1], FourDReduce::OUTSIDE_FROM * r, 1e6) };
         let mut kept = vec![false; held.det[0] * held.det[1]];
         det.pixels.iter().for_each(|(p, _)| kept[*p as usize] = true);
@@ -495,7 +500,7 @@ mod tests {
         let rim = (0..inside.len()).filter(|p| !inside[*p] && !outside[*p]).count();
         assert!(rim > 0 && (0..inside.len()).all(|p| !(inside[p] && outside[p])));
         let hot = scan.left_out.as_ref().map(|m| m.as_slice());
-        let (c, r) = bright_disc(&held.mean, held.det).unwrap();
+        let (c, r) = bright_disc(&scan.disc_mean(), held.det).unwrap();
         for region in [1, 2] {
             let kept = if region == 1 { &inside } else { &outside };
             let mask = FourDReduce::region_mask(region, hot, held.det, c, r).unwrap();
@@ -823,8 +828,8 @@ mod tests {
         e.submit(ask(&[("maps", 2)]));
         let r = wait(&|r| r.shown.len() == 1 && r.shown[0].data.is_ok() && r.shown[0].full);
         let Ok(Data::Image(third)) = &r.shown[0].data else { panic!("no maps") };
-        let held = read_scan(&path).held;
-        let want = reduce::reduce(&held, Method::Pca, 3, None, &Stop::never()).unwrap();
+        let scan = read_scan(&path);
+        let want = reduce::reduce(&scan.held, Method::Pca, 3, scan.left_out.as_ref().map(|m| m.as_slice()), &Stop::never()).unwrap();
         close(&third.data.to_vec(), &want.maps[2]);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
@@ -836,7 +841,8 @@ mod tests {
         let searches = def.searches.clone();
         graph.set_def(pca, Arc::new(def));
         let e = Engine::new(1 << 28, Box::new(|| {}));
-        let held = read_scan(&path).held;
+        let scan = read_scan(&path);
+        let held = scan.held.clone();
         let runs = || searches.load(Ordering::Relaxed);
         let ask = |graph: &Graph, output: &str| Request {
             graph: Arc::new(graph.clone()),
@@ -879,7 +885,7 @@ mod tests {
             got.push(rebuilt_from(&r).unwrap());
         }
         assert_eq!(runs(), 1);
-        let want = |n: usize| reduce::reduce(&held, Method::Pca, 3, None, &Stop::never()).unwrap().rebuilt(n);
+        let want = |n: usize| reduce::reduce(&held, Method::Pca, 3, scan.left_out.as_ref().map(|m| m.as_slice()), &Stop::never()).unwrap().rebuilt(n);
         let det = Detector::ring(held.det, 8.0, 8.0, 0.0, 5.0);
         for (g, n) in got.iter().zip([2, 1]) {
             close(&g.images(&[det.clone()]).remove(0), &want(n).images(&[det.clone()]).remove(0));

@@ -653,7 +653,7 @@ impl App {
             let Some((file, _)) = self.layers.file_on_screen() else { return false };
             let Some(view) = self.layers.scan_view() else { return false };
             let Some((_, params)) = self.layers.detector_in_hand(file, &view) else { return false };
-            let shape = match VirtualDetector::placed(&params, &s.held) {
+            let shape = match VirtualDetector::placed(&params, &s) {
                 Ok(Some(DetShape::Ring { c, r0, r1 })) => Some(DetShape::Ring { c: [c[0] + 1.0, c[1]], r0, r1 }),
                 _ => None,
             };

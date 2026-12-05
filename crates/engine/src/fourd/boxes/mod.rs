@@ -2,6 +2,8 @@
 
 mod com;
 mod detector;
+#[cfg(test)]
+mod masked_tests;
 mod mean_pattern;
 mod prepare;
 mod profile;

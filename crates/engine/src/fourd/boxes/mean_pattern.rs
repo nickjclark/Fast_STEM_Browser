@@ -1,4 +1,5 @@
-//! The mean pattern box: the patterns of a scan, or of an area of it, added up into one.
+//! The mean pattern box: the patterns of a scan, or of an area of it, added up into one, the
+//! pixels left out filled from their kept neighbours.
 
 use std::sync::Arc;
 
@@ -74,7 +75,7 @@ impl BoxDef for MeanPattern {
             return Ok(vec![None]);
         }
         job.stop.check()?;
-        let (held, _, full_size) = data_of(scan, job.pass);
+        let (held, mask, full_size) = data_of(scan, job.pass);
         let failed = |e: String| if job.stop.stale() { FilterError::Cancelled } else { FilterError::Msg(e) };
         let mean: Vec<f32> = match Self::area(job.v, held.scan) {
             // Every position: the mean the patterns were held with.
@@ -96,6 +97,9 @@ impl BoxDef for MeanPattern {
                 sums.iter().map(|s| (*s / count as f64) as f32).collect()
             }
         };
+        // The pixels left out are filled from their kept neighbours: what is made from the
+        // pattern (its profiles) does not see them.
+        let mean = crate::fourd::mask::mean_without(&mean, held.det, mask);
         job.stop.check()?;
         // Its size is that of the finest copy the scan has, as its shape says; this copy's pixels
         // stand for as many of those as it is binned further.
@@ -157,9 +161,13 @@ mod tests {
         let kept = Slot::default();
         let whole = run_on(&scan, &[], Pass::Full, &kept);
         assert_eq!((whole.w, whole.h, whole.info.w, whole.part.step), (16, 16, 16, 1));
-        assert_eq!(bits(&whole.data), bits(&held.mean));
+        // The hot pixel the scan leaves out is filled from its neighbours.
+        let mask = scan.left_out.as_ref().map(|m| m.as_slice());
+        let filled = |v: Vec<f32>| crate::fourd::mask::mean_without(&v, held.det, mask);
+        assert_eq!(bits(&whole.data), bits(&filled(held.mean.clone())));
+        assert!(whole.data[3 * 16 + 2] < 100.0 && held.mean[3 * 16 + 2] > 1e4);
         // An area of 3 x 2 positions: the sum of those patterns over their count.
-        let want = |held: &Held, r: [usize; 4]| held.patterns_sum_while(r, &Stop::never()).unwrap().iter().map(|s| (*s / 6.0) as f32).collect::<Vec<_>>();
+        let want = |held: &Held, r: [usize; 4]| filled(held.patterns_sum_while(r, &Stop::never()).unwrap().iter().map(|s| (*s / 6.0) as f32).collect::<Vec<_>>());
         use crate::fourd::Held;
         let area = run_on(&scan, &[1.0, 2.0, 4.0, 4.0], Pass::Quick, &kept);
         assert_eq!(bits(&area.data), bits(&want(&held, [2, 1, 4, 4])));

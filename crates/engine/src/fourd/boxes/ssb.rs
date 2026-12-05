@@ -102,7 +102,7 @@ impl Ssb {
             return Ok(f.clone());
         }
         let failed = |e: String| if job.stop.stale() { FilterError::Cancelled } else { FilterError::Msg(e) };
-        let (c, r) = bright_disc(&held.mean, held.det).ok_or_else(|| FilterError::Msg("No bright disc".into()))?;
+        let (c, r) = bright_disc(&crate::fourd::mask::mean_without(&held.mean, held.det, mask), held.det).ok_or_else(|| FilterError::Msg("No bright disc".into()))?;
         let b = held.bin as f64;
         let (stop, progress, note) = (job.stop, job.progress, job.note);
         let prep = reporting(progress, note, || ssb::prepare(held, [c[0] * b, c[1] * b], r * b, mask, stop)).map_err(failed)?;

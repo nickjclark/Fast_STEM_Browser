@@ -19,6 +19,10 @@ impl FourDUi {
         }
         let ppp = ui.ctx().pixels_per_point();
         ui.toggle_value(&mut self.profiles, "Profiles").on_hover_text("Radial and angle profiles");
+        let mut show = !self.hide_mask;
+        if ui.toggle_value(&mut show, "Mask").on_hover_text("Pixels left out").changed() {
+            self.hide_mask = !show;
+        }
         ui.toggle_value(&mut pic.disp.pattern.log, "Log");
         if ui.small_button("1:1").clicked() {
             self.pz.actual_pixels(ppp);

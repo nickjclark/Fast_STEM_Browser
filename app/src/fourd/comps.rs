@@ -86,7 +86,7 @@ impl FourDUi {
         let key = (c.seq, c.frame, look_key(false, lim, map));
         if f.comp_pat.as_ref().is_none_or(|(had, _)| *had != key) {
             let spread = if matches!(img.values.look, Shading::Signed(_)) { Spread::Signed } else { Spread::Unsigned };
-            let (picture, hist) = pattern_picture(&img.data, [img.h, img.w], spread, lim, map);
+            let (picture, hist) = pattern_picture(&img.data, [img.h, img.w], spread, lim, map, None);
             f.pat_hist = hist;
             let tex = match f.comp_pat.take() {
                 Some((_, mut t)) => {

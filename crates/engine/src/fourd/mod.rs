@@ -22,6 +22,7 @@ mod mib;
 pub mod com;
 pub mod boxes;
 mod full;
+pub mod mask;
 pub mod packed;
 pub mod prep;
 pub mod profile;

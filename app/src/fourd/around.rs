@@ -48,6 +48,8 @@ pub(crate) enum Event {
     AddDetector,
     /// The convergence semi-angle was typed in, in mrad.
     SetConvergence(f64),
+    /// The scan's mask settings were changed.
+    SetMask(fsb_engine::fourd::mask::MaskSettings),
     /// A table to save as CSV.
     SaveCsv(&'static str, String),
 }

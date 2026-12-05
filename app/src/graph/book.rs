@@ -34,6 +34,8 @@ pub(crate) struct Book {
     pub(super) view_set: u64,
     /// The convergence semi-angle in mrad typed for a file's scan, by its path.
     pub(super) convergence: HashMap<std::path::PathBuf, f64>,
+    /// The mask's settings for a file's scan, by its path, where they were changed.
+    pub(super) masks: HashMap<std::path::PathBuf, fsb_engine::fourd::mask::MaskSettings>,
     /// The files of the graph's second file boxes, and the files being read for one.
     pub(super) seconds: second::Seconds,
     /// Filters to put on the first image (`--layers`).
@@ -58,6 +60,7 @@ impl Book {
             view_dets: HashMap::new(),
             view_set: 0,
             convergence: HashMap::new(),
+            masks: HashMap::new(),
             seconds: Default::default(),
             start_with: args.layers.clone(),
             waiting: None,

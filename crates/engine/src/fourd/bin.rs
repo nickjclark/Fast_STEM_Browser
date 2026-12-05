@@ -4,6 +4,10 @@
 pub(super) trait Cell: Copy + Default + Send + Sync + 'static {
     fn of(v: f32) -> Self;
     fn f(self) -> f32;
+    /// `v` to the nearest value of this type (whole numbers rounded, not cut).
+    fn near(v: f32) -> Self {
+        Self::of(v)
+    }
     /// The sum of a run of values: one after another as f32, or exactly for whole numbers (as
     /// integers, which the processor adds several at a time). Half a 3 GB scan's patterns at full
     /// size: 0.55-0.76 s before, 0.52-0.63 s after, much of it within the runs' spread: reading
@@ -16,6 +20,9 @@ impl Cell for u8 {
     fn of(v: f32) -> Self {
         v as u8
     }
+    fn near(v: f32) -> Self {
+        v.round() as u8
+    }
     fn f(self) -> f32 {
         self as f32
     }
@@ -26,6 +33,9 @@ impl Cell for u8 {
 impl Cell for u16 {
     fn of(v: f32) -> Self {
         v as u16
+    }
+    fn near(v: f32) -> Self {
+        v.round() as u16
     }
     fn f(self) -> f32 {
         self as f32

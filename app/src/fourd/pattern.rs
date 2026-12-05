@@ -142,7 +142,9 @@ impl FourDUi {
                 (None, _, _, Some(t)) => (t.mean.clone(), t.det),
                 (None, _, _, None) => (held.mean.clone(), held.det),
             };
-            let (img, hist) = pattern_picture(&pat, det, Spread::Counts { log: look.log }, lim, map);
+            // The pixels left out don't set the contrast: a raw Merlin's cross reads higher.
+            let left_out = [scan.left_out.as_ref(), scan.left_out_full.as_ref()].into_iter().flatten().find(|m| m.len() == det[0] * det[1]).cloned();
+            let (img, hist) = pattern_picture(&pat, det, Spread::Counts { log: look.log }, lim, map, left_out.as_ref().map(|m| m.as_slice()));
             f.shown_pat = Some((Arc::new(pat), det, (f.pick, src)));
             // The profiles, drawn before the pattern, follow on the next frame.
             if f.profiles {
@@ -164,6 +166,7 @@ impl FourDUi {
         if let Some(t) = &f.tex {
             let r = Rect::from_min_max(to_scr([0.0, 0.0]), to_scr([full[1] as f64, full[0] as f64]));
             painter.image(t.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+            f.draw_mask(&scan, ui, &painter, r);
         }
         // The detectors: the one in hand first, thick, then the others reading this scan, thin.
         let disc = f.disc.filter(|d| d.held == held.id());
@@ -378,7 +381,7 @@ impl FourDUi {
         let scale = full[1] as f64 / det[1].max(1) as f64;
         let centre = f.disc.and_then(|d| d.found).map_or([full[1] as f64 / 2.0, full[0] as f64 / 2.0], |d| d.0);
         let mask = [scan.left_out.as_ref(), scan.left_out_full.as_ref()].into_iter().flatten().find(|m| m.len() == det[0] * det[1]).cloned();
-        let key = (from, [centre[0].to_bits(), centre[1].to_bits()], mask.as_ref().map_or(0, |m| m.len()));
+        let key = (from, [centre[0].to_bits(), centre[1].to_bits()], mask.as_ref().map_or(0, |m| Arc::as_ptr(m) as usize));
         if f.prof.as_ref().is_none_or(|(had, _)| *had != key) {
             f.prof = Some((key, Arc::new(profile::polar(&pat, det, scale, centre, mask.as_ref().map(|m| m.as_slice())))));
         }
@@ -458,7 +461,7 @@ impl FourDUi {
         // Keyed apart from any held data's, which replaces it once read.
         let key = (Some([at[0], at[1], at[0] + 1, at[1] + 1]), PatternFrom::File, look_key(look.log, lim, map));
         if f.tex_for != Some(key) || f.tex.is_none() {
-            let (img, hist) = pattern_picture(pat, *det, Spread::Counts { log: look.log }, lim, map);
+            let (img, hist) = pattern_picture(pat, *det, Spread::Counts { log: look.log }, lim, map, None);
             f.pat_hist = hist;
             match &mut f.tex {
                 Some(t) => t.set(img, egui::TextureOptions::NEAREST),
@@ -482,6 +485,7 @@ impl FourDUi {
     pub(super) fn pattern_menu(&mut self, env: &Around, pic: &mut Picture, resp: &egui::Response) {
         let config = egui::Popup::context_menu(resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
         let mut converge = None;
+        let mut mask = None;
         config.show(|ui| {
             ui.set_min_width(210.0);
             ui.set_max_width(270.0);
@@ -506,6 +510,10 @@ impl FourDUi {
                 pic.disp.toggle_reverse(Slot::Pattern);
             }
             ui.separator();
+            if let Some(m) = self.mask_menu(env, ui) {
+                mask = Some(m);
+            }
+            ui.separator();
             ui.horizontal(|ui| {
                 ui.label("Convergence");
                 let mut mrad = FourDUi::convergence(env).unwrap_or(0.0);
@@ -521,6 +529,9 @@ impl FourDUi {
         });
         if let Some(mrad) = converge {
             self.tell(Event::SetConvergence(mrad));
+        }
+        if let Some(m) = mask {
+            self.tell(Event::SetMask(m));
         }
     }
 
@@ -583,11 +594,12 @@ const PATTERN_BARS: usize = 128;
 /// A pattern as a picture: its values on their automatic range (`spread`), black and white at
 /// `lim`'s fractions of it, bent by its gamma, through `map`. Also the histogram of the values
 /// over the automatic range, for the contrast control.
-pub(super) fn pattern_picture(pat: &[f32], det: [usize; 2], spread: Spread, lim: FftLimits, map: fsb_engine::Colormap) -> (egui::ColorImage, Vec<u32>) {
+pub(super) fn pattern_picture(pat: &[f32], det: [usize; 2], spread: Spread, lim: FftLimits, map: fsb_engine::Colormap, left_out: Option<&[bool]>) -> (egui::ColorImage, Vec<u32>) {
     let t: Vec<f32> = match spread {
         Spread::Counts { log } => {
             let v: Vec<f32> = pat.iter().map(|x| if log { x.max(0.0).ln_1p() } else { *x }).collect();
-            let mut s: Vec<f32> = v.iter().copied().filter(|x| x.is_finite()).collect();
+            let kept = |i: usize| !left_out.is_some_and(|m| m.get(i).copied().unwrap_or(false));
+            let mut s: Vec<f32> = v.iter().enumerate().filter(|(i, x)| x.is_finite() && kept(*i)).map(|(_, x)| *x).collect();
             let top = if s.is_empty() {
                 1.0
             } else {

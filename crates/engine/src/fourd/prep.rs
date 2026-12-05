@@ -216,7 +216,7 @@ impl Held {
     }
 
     /// Every pixel's run, written out as floats.
-    fn runs(&self) -> Vec<f32> {
+    pub(super) fn runs(&self) -> Vec<f32> {
         let n = self.n();
         let mut out = vec![0f32; self.det[0] * self.det[1] * n];
         out.par_chunks_mut(n.max(1)).enumerate().for_each(|(p, run)| self.add_run(p, run));
@@ -224,7 +224,7 @@ impl Held {
     }
 
     /// Held data from its parts, the mean pattern worked out.
-    fn made(scan: [usize; 2], det: [usize; 2], bin: usize, data: HeldData) -> Held {
+    pub(super) fn made(scan: [usize; 2], det: [usize; 2], bin: usize, data: HeldData) -> Held {
         let n = scan[0] * scan[1];
         fn means<T: Cell>(d: &[T], n: usize) -> Vec<f32> {
             d.par_chunks(n.max(1)).map(|r| (r.iter().map(|v| v.f() as f64).sum::<f64>() / n.max(1) as f64) as f32).collect()

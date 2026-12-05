@@ -37,6 +37,7 @@ pub(crate) mod script;
 mod detectors;
 mod full;
 mod glue;
+mod mask_ui;
 mod pattern;
 mod scan;
 
@@ -64,6 +65,8 @@ type ProfileKey = (ProfileFrom, [u64; 2], usize);
 #[derive(Clone, Copy)]
 pub(super) struct Disc {
     held: ResultId,
+    /// The pixels left out it was found without (where they are in memory, 0 for none).
+    mask: usize,
     /// Where the presets are placed, in full pattern pixels (the pattern's middle when no disc is found).
     pub placed: ([f64; 2], f64),
     /// The disc, in full pattern pixels, when there is one.
@@ -122,6 +125,10 @@ pub(crate) struct FourDUi {
     disc: Option<Disc>,
     /// The radial and angle profiles are shown under the pattern.
     pub profiles: bool,
+    /// The pixels the scan leaves out are not shown over the pattern.
+    pub hide_mask: bool,
+    /// They as a picture, for which marks.
+    mask_tex: Option<(usize, egui::TextureHandle)>,
     /// The pattern shown, for its profiles: its values, size, and the scan positions and data it
     /// was made from.
     shown_pat: Option<(Arc<Vec<f32>>, [usize; 2], ProfileFrom)>,
@@ -181,9 +188,10 @@ impl FourDUi {
 
     /// Everything of the last file is let go: the picks, the sums and what the pattern showed.
     fn forget(&mut self) {
-        let (profiles, on_pattern, pz) = (self.profiles, self.on_pattern, self.pz);
+        let (profiles, on_pattern, pz, hide_mask) = (self.profiles, self.on_pattern, self.pz, self.hide_mask);
         *self = FourDUi::default();
         self.profiles = profiles;
+        self.hide_mask = hide_mask;
         self.on_pattern = on_pattern;
         self.pz = pz;
         self.pz.fit = true;
@@ -221,12 +229,16 @@ impl FourDUi {
         if shown.is_none() {
             return;
         }
-        let held = env.layers.scan_now().and_then(|n| n.scan()).map(|s| s.held.clone());
-        if let Some(held) = held {
-            if self.disc.is_none_or(|d| d.held != held.id()) {
-                let found = fourd::bright_disc(&held.mean, held.det).map(|(c, r)| ([c[0] * held.bin as f64, c[1] * held.bin as f64], r * held.bin as f64));
-                let placed = fsb_engine::fourd::shapes::disc_on(&held.mean, held.det, held.bin);
-                self.disc = Some(Disc { held: held.id(), placed, found });
+        let scan = env.layers.scan_now().and_then(|n| n.scan()).cloned();
+        if let Some(scan) = scan {
+            let held = &scan.held;
+            let mask = scan.left_out.as_ref().map_or(0, |m| Arc::as_ptr(m) as usize);
+            if self.disc.is_none_or(|d| d.held != held.id() || d.mask != mask) {
+                // Found with the pixels left out filled: a raw Merlin's cross reads higher.
+                let mean = scan.disc_mean();
+                let found = fourd::bright_disc(&mean, held.det).map(|(c, r)| ([c[0] * held.bin as f64, c[1] * held.bin as f64], r * held.bin as f64));
+                let placed = fsb_engine::fourd::shapes::disc_on(&mean, held.det, held.bin);
+                self.disc = Some(Disc { held: held.id(), mask, placed, found });
             }
             // What was read from the file for a pattern picked meanwhile is let go.
             self.early = None;
