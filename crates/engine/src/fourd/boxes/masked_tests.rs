@@ -83,6 +83,7 @@ fn a_huge_pixel_left_out_changes_nothing_any_step_makes() {
         })),
         ("fourd_nmf", Box::new(|v: &mut Params| v[0] = Value::Num(3.0))),
         ("prepare", Box::new(|v: &mut Params| v[1] = Value::Choice(1))),
+        ("parallax", Box::new(|_: &mut Params| {})),
         ("prepare", Box::new(|v: &mut Params| v[2] = Value::Choice(1))),
     ];
     for (id, set) in &steps {

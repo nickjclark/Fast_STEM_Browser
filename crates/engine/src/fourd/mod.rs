@@ -24,6 +24,7 @@ pub mod boxes;
 mod full;
 pub mod mask;
 pub mod packed;
+pub mod parallax;
 pub mod prep;
 pub mod profile;
 pub(crate) mod read;

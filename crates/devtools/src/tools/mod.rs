@@ -26,6 +26,7 @@ pub mod layers_dump;
 pub mod mains_eval;
 pub mod meta_scan;
 pub mod packed_check;
+pub mod parallax_check;
 pub mod pca_tool;
 pub mod read_speed_check;
 pub mod roundtrip;
@@ -69,6 +70,7 @@ pub const ALL: &[(&str, fn())] = &[
     ("scanline_eval", scanline_eval::main),
     ("spectrum_check", spectrum_check::main),
     ("spectrum_files_check", spectrum_files_check::main),
+    ("parallax_check", parallax_check::main),
     ("ssb_check", ssb_check::main),
     ("zero_loss_check", zero_loss_check::main),
 ];

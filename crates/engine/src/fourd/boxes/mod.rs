@@ -5,6 +5,7 @@ mod detector;
 #[cfg(test)]
 mod masked_tests;
 mod mean_pattern;
+mod parallax;
 mod prepare;
 mod profile;
 mod reduce;
@@ -13,6 +14,7 @@ mod ssb;
 pub use com::{CentreOfMass, Integrate};
 pub use detector::VirtualDetector;
 pub use mean_pattern::MeanPattern;
+pub use parallax::Parallax;
 pub use prepare::Prepare;
 pub use profile::PatternProfile;
 pub use reduce::FourDReduce;
