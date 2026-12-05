@@ -6,10 +6,10 @@
 use std::sync::Arc;
 
 use super::detector::{VirtualDetector, data_of, step_of};
-use super::reporting;
+use super::{optics, reporting};
+use crate::fourd::bright_disc;
 use crate::fourd::parallax::{self, Aligned, Method};
-use crate::fourd::ssb::{self, Optics};
-use crate::fourd::{Detector, bright_disc, com};
+use crate::fourd::ssb::Optics;
 use crate::graph::{BoxDef, Data, DataKind, Feed, Image, In, InputDef, Job, Made, OutputDef, Part, Pass, Runs, Scan, Shape, Values};
 use crate::filters::{FilterError, ImageInfo, Kind, ParamDef, Params, Quality, Unit, Value};
 use crate::ResultId;
@@ -29,15 +29,6 @@ impl Parallax {
     pub const A1_ANGLE: usize = 5;
     pub const TURN: usize = 6;
     pub const MIRROR: usize = 7;
-    /// The standard method's smoothing of the cross-correlation, pm: it keeps the alignment off
-    /// the lattice's own spacings, where the shifts read wrong (two thin WS2 scans: 10 and 3 nm
-    /// without it, 22 and 6 with it, 19.5 and 6 to 9 by ptychography), at the cost of reading a
-    /// small defocus a little high (5 nm as 6 on simulations).
-    const SMOOTH_PM: f64 = 80.0;
-    /// The standard method's shifts, median pixels from the fit, past which the note says they
-    /// don't fit (simulations 0.1 to 0.2 and thin WS2 1.4 and 2.3, fitted well; a simulated
-    /// lattice alone 3.3 and thick MoS2 11 to 97, fitted wrong).
-    const SCATTERED: f64 = 3.0;
     const FACTORS: [usize; 3] = [1, 2, 4];
     const METHODS: &'static [&'static str] = &["Standard", "Sharpest"];
 
@@ -45,15 +36,13 @@ impl Parallax {
         if v.get(Self::METHOD).is_some_and(|v| v.choice() == 1) { Method::Sharpest } else { Method::Standard }
     }
 
-    /// The standard method's settings: the smoothing in scan pixels (2 when the step is not
-    /// known), and the shifts fitted with those astray weighted down.
-    fn standard(v: &Params, scan: &Scan) -> parallax::Standard {
-        let pm = v.get(Self::SMOOTH).map_or(Self::SMOOTH_PM, |v| v.num()).max(0.0);
-        let px = match Self::base(scan) {
-            Some(b) => pm * 1e-3 / b.step,
-            None => pm / 40.0,
-        };
-        parallax::Standard { smooth: px, smooth_finest: px, robust: true, ..Default::default() }
+    fn smoothing(v: &Params) -> f64 {
+        v.get(Self::SMOOTH).map_or(optics::SMOOTH_PM, |v| v.num()).max(0.0)
+    }
+
+    /// Whether the settings are those the 4D boxes share the alignment of (see `optics`).
+    fn shared(v: &Params) -> bool {
+        Self::method(v) == Method::Standard && Self::smoothing(v) == optics::SMOOTH_PM
     }
 
     /// A setting typed in, or None when it is Auto.
@@ -70,30 +59,23 @@ impl Parallax {
         VirtualDetector::info([scan[0] * u, scan[1] * u], step.map(|(s, unit)| (s / u as f64, unit)), "Parallax")
     }
 
-    /// The optics SSB would use for the scan, without aberrations: None without the convergence
-    /// angle and scan step.
-    fn base(scan: &Scan) -> Option<Optics> {
-        let step_nm = step_of(scan).and_then(|(s, unit)| crate::nm_per_unit(&unit).map(|k| s * k)).filter(|s| *s > 0.0)?;
-        let semi = scan.microscope.semi_angle?;
-        let volts = scan.microscope.volts.unwrap_or(200e3);
-        Some(Optics { wavelength: ssb::wavelength_nm(volts), semi_angle: semi, step: step_nm, turn: (0.0, false), defocus: 0.0, astig: (0.0, 0.0), trefoil: (0.0, 0.0), cs: 0.0 })
-    }
-
-    /// The shift matrix to use and the optics it says: the fitted ones, with any typed setting in
-    /// place of the fitted value; and the settings that were Auto with the values they took.
+    /// The shift matrix to use and the optics it says: with the shared settings, the optics the 4D
+    /// boxes share; else the box's own fit; with any typed setting in place of those. And the
+    /// settings that were Auto with the values they took.
     fn chosen(v: &Params, first: &First, scan: &Scan) -> Result<([[f64; 2]; 2], Option<Optics>, Vec<(usize, f64)>), FilterError> {
         let a = &first.aligned;
         let typed: Vec<(usize, f64)> = [Self::DEFOCUS, Self::A1, Self::A1_ANGLE, Self::TURN].into_iter().filter_map(|i| Self::typed(v, i).map(|n| (i, n))).collect();
-        let Some(base) = Self::base(scan) else {
+        let Some(base) = optics::base(scan) else {
             if !typed.is_empty() {
                 return Err(FilterError::Msg("Needs the convergence angle and scan step".into()));
             }
-            return Ok((a.m, None, Vec::new()));
+            return Ok((first.shared.as_ref().filter(|f| f.fits).map_or(a.m, |f| f.m), None, Vec::new()));
         };
-        let fitted = a.optics(&base);
-        // Written with the centre of mass's turn when the two are mirrored alike.
-        let fitted = if fitted.turn.1 == first.com.1 { parallax::near_turn(fitted, first.com.0) } else { fitted };
-        let mut o = fitted;
+        let auto = match &first.shared {
+            Some(f) => f.optics(&base),
+            None => a.optics(&base),
+        };
+        let mut o = auto;
         let mut told = Vec::new();
         for (i, now) in [(Self::DEFOCUS, &mut o.defocus), (Self::A1, &mut o.astig.0), (Self::A1_ANGLE, &mut o.astig.1), (Self::TURN, &mut o.turn.0)] {
             match Self::typed(v, i) {
@@ -106,20 +88,30 @@ impl Parallax {
         } else {
             told.push((Self::MIRROR, o.turn.1 as u8 as f64));
         }
-        let m = if typed.is_empty() { a.m } else { parallax::shifts_of(&o, base.semi_angle / a.radius) };
+        let own = typed.is_empty() && first.shared.as_ref().is_none_or(|f| f.fits);
+        let m = if own { first.shared.as_ref().map_or(a.m, |f| f.m) } else { parallax::shifts_of(&o, base.semi_angle / a.radius) };
         Ok((m, Some(o), told))
     }
 
     /// The optics for the box's note, as SSB's settings name them; and, when the standard
     /// method's shifts are scattered far from the fit (thick crystals, where each part of the disc
-    /// sees a different image), how far.
-    fn note(o: Option<&Optics>, a: &Aligned) -> String {
-        let spread = a.rounds.last().filter(|_| a.method == Method::Standard).map_or(0.0, |r| r.score);
-        let warn = if spread > Self::SCATTERED { format!("; shifts don't fit ({spread:.0} px)") } else { String::new() };
+    /// sees a different image), how far, and where the optics came from instead.
+    fn note(o: Option<&Optics>, first: &First) -> String {
+        let a = &first.aligned;
+        let warn = match &first.shared {
+            Some(f) if !f.fits && f.spread <= parallax::SCATTERED => "; shifts too small to give the turn: turn from the centre of mass, defocus from SSB's guess".to_string(),
+            Some(f) if !f.fits => format!("; shifts don't fit ({:.0} px): turn from the centre of mass, defocus from SSB's guess", f.spread),
+            None if a.method == Method::Standard => {
+                let (spread, fits) = a.fits();
+                if fits { String::new() } else { format!("; shifts don't fit ({spread:.0} px)") }
+            }
+            _ => String::new(),
+        };
         let text = match o {
             Some(o) => format!("Defocus {:.1} nm, A1 {:.1} nm at {:.0}°, turn {:.0}°{}", o.defocus, o.astig.0, o.astig.1, o.turn.0, if o.turn.1 { ", mirrored" } else { "" }),
             None => {
-                let o = parallax::optics_of(a.m, 1.0, &Optics { wavelength: 1.0, semi_angle: 1.0, step: 1.0, turn: (0.0, false), defocus: 0.0, astig: (0.0, 0.0), trefoil: (0.0, 0.0), cs: 0.0 });
+                let m = first.shared.as_ref().filter(|f| f.fits).map_or(a.m, |f| f.m);
+                let o = parallax::optics_of(m, 1.0, &Optics { wavelength: 1.0, semi_angle: 1.0, step: 1.0, turn: (0.0, false), defocus: 0.0, astig: (0.0, 0.0), trefoil: (0.0, 0.0), cs: 0.0 });
                 format!("Turn {:.0}°{}; defocus needs the convergence angle and scan step", o.turn.0, if o.turn.1 { ", mirrored" } else { "" })
             }
         };
@@ -134,9 +126,8 @@ struct First {
     method: Method,
     settings: parallax::Standard,
     aligned: Arc<Aligned>,
-    /// The centre of mass's turn and mirroring over the bright disc of the binned patterns, as
-    /// SSB takes it: the fitted turn is given near it.
-    com: (f64, bool),
+    /// With the shared settings, the optics the 4D boxes share for these patterns.
+    shared: Option<Arc<optics::Found>>,
 }
 
 /// What the box keeps: the alignment of the binned patterns and of the full-size ones, so a new
@@ -154,31 +145,38 @@ impl Last {
 
 impl Parallax {
     /// The alignment of one copy of the patterns: the one kept if it is for these patterns and
-    /// pixels left out, else made.
-    /// For the full-size patterns, the binned ones' shifts start the search.
+    /// pixels left out, else made: with the shared settings, the one the 4D boxes share (with
+    /// SSB's guess made when its shifts don't fit); else its own, the full-size search starting
+    /// from the binned one's shifts.
     fn first_step(&self, job: &Job, scan: &Scan, full: bool, last: &Last) -> Result<Arc<First>, FilterError> {
         let (held, mask, _) = data_of(scan, if full { Pass::Full } else { Pass::Quick });
-        let (method, settings) = (Self::method(job.v), Self::standard(job.v, scan));
-        let same = |f: &&Arc<First>| f.method == method && (method == Method::Sharpest || f.settings == settings);
+        let (method, settings) = (Self::method(job.v), optics::standard(scan, Self::smoothing(job.v)));
+        let shared = Self::shared(job.v);
+        let same = |f: &&Arc<First>| f.method == method && (method == Method::Sharpest || f.settings == settings) && f.shared.is_some() == shared;
         if let Some(f) = last.first[full as usize].as_ref().filter(|f| f.held == held.id() && f.mask.as_deref() == mask && same(f)) {
             return Ok(f.clone());
         }
         let failed = |e: String| if job.stop.stale() { FilterError::Cancelled } else { FilterError::Msg(e) };
-        let (c, r) = bright_disc(&crate::fourd::mask::mean_without(&held.mean, held.det, mask), held.det).ok_or_else(|| FilterError::Msg("No bright disc".into()))?;
         let (stop, progress, note) = (job.stop, job.progress, job.note);
+        if shared {
+            let (found, aligned) = reporting(progress, note, || optics::found(scan, full, true, stop)).map_err(failed)?;
+            let aligned = aligned.ok_or_else(|| FilterError::Msg(found.failed.clone().unwrap_or_else(|| "No alignment".into())))?;
+            if let Some(base) = optics::base(scan).filter(|b| found.needs_guess(b)) {
+                reporting(progress, note, || {
+                    let prep = optics::prepare_quick(scan, stop)?;
+                    found.guess_with(&prep, &base, stop, &|fr| crate::fourd::report(fr, "Guessing the probe"))
+                })
+                .map_err(failed)?;
+            }
+            return Ok(Arc::new(First { held: held.id(), mask: mask.map(|m| m.to_vec()), method, settings, aligned, shared: Some(found) }));
+        }
+        let (c, r) = bright_disc(&crate::fourd::mask::mean_without(&held.mean, held.det, mask), held.det).ok_or_else(|| FilterError::Msg("No bright disc".into()))?;
         let seed = last.first[0].as_ref().filter(|q| full && same(q)).map(|q| {
             let k = held.bin as f64 / scan.held.bin as f64;
             q.aligned.m.map(|row| row.map(|v| v * k))
         });
         let aligned = reporting(progress, note, || parallax::align_with(held, c, r, mask, method, &settings, seed, stop)).map_err(failed)?;
-        let com = match last.first[0].as_ref().filter(|_| full) {
-            Some(q) => q.com,
-            None => {
-                let cm = com::com_while(held, &Detector::ring(held.det, c[0], c[1], 0.0, r), stop).map_err(failed)?;
-                com::best_turn(&cm.x, &cm.y, held.scan)
-            }
-        };
-        Ok(Arc::new(First { held: held.id(), mask: mask.map(|m| m.to_vec()), method, settings, aligned: Arc::new(aligned), com }))
+        Ok(Arc::new(First { held: held.id(), mask: mask.map(|m| m.to_vec()), method, settings, aligned: Arc::new(aligned), shared: None }))
     }
 
     fn made(&self, job: &Job, scan: &Scan, first: &First, u: usize) -> Result<Made, FilterError> {
@@ -189,7 +187,7 @@ impl Parallax {
         let data = a.render_by(m, u);
         if let Some(s) = job.slow {
             let mut s = s.lock().unwrap();
-            s.text = Self::note(optics.as_ref(), a);
+            s.text = Self::note(optics.as_ref(), first);
             s.values = told;
         }
         Ok(vec![Some(Data::Image(Image { data: data.into(), w, h, frames: 1, part: Part::whole(w, h, 1), info, values: Values::counts() }))])
@@ -217,7 +215,7 @@ impl BoxDef for Parallax {
         vec![
             ParamDef { label: "Upsample", kind: Kind::Choice(&["1", "2", "4"]), default: Value::Choice(1), show_if: None },
             ParamDef { label: "Method", kind: Kind::Choice(Self::METHODS), default: Value::Choice(0), show_if: None },
-            ParamDef { label: "Smoothing", kind: Kind::Num { min: 0.0, max: 1000.0, log: false, int: false, unit: Unit::Text("pm") }, default: Value::Num(Self::SMOOTH_PM), show_if: Some((Self::METHOD, &[0])) },
+            ParamDef { label: "Smoothing", kind: Kind::Num { min: 0.0, max: 1000.0, log: false, int: false, unit: Unit::Text("pm") }, default: Value::Num(optics::SMOOTH_PM), show_if: Some((Self::METHOD, &[0])) },
             ParamDef { label: "Defocus", kind: auto(-1000.0, 1000.0, "nm"), default: Value::Num(f64::NAN), show_if: None },
             ParamDef { label: "A1", kind: auto(0.0, 1000.0, "nm"), default: Value::Num(f64::NAN), show_if: None },
             ParamDef { label: "A1 angle", kind: auto(-180.0, 180.0, "°"), default: Value::Num(f64::NAN), show_if: None },
@@ -335,12 +333,12 @@ mod tests {
         assert_eq!((got.w, got.h), (96, 96));
         assert!((got.info.scale.unwrap() - 0.05).abs() < 1e-12 && got.info.unit == "nm");
         let (c, r) = bright_disc(&held.mean, held.det).unwrap();
-        let a = parallax::align_with(&held, c, r, None, Method::Standard, &Parallax::standard(&Parallax.params(&[]).into_iter().map(|d| d.default).collect(), &scan), None, &Stop::never()).unwrap();
+        let a = parallax::align_with(&held, c, r, None, Method::Standard, &optics::standard(&scan, optics::SMOOTH_PM), None, &Stop::never()).unwrap();
         let want = a.render(2);
         assert!(got.data.iter().zip(&want).all(|(x, y)| (x - y).abs() <= 1e-4 * y.abs().max(1.0)));
         // The fitted optics, the turn given as the fit's or 180 degrees on, near the centre of
         // mass's, the settings left on Auto told what they took, and the note saying them.
-        let f = a.optics(&Parallax::base(&scan).unwrap());
+        let f = a.optics(&optics::base(&scan).unwrap());
         assert!((f.defocus.abs() - 20.0).abs() < 1.5 && (f.turn.0 - 30.0).abs() < 1.0 && !f.turn.1, "{f:?}");
         let told = report.lock().unwrap().values.clone();
         let flipped = (told[3].1 - f.turn.0 - 180.0).abs() < 1e-9;

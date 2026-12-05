@@ -11,8 +11,10 @@
 //! standard method's smoothing of the cross-correlation at the coarse levels, pixels),
 //! smooth_finest= (at the finest), robust=1 (its robust fit), smooth_pm= (the box's settings:
 //! smoothing in pm at every level, robust fit), subsets= (its most subsets), turn= and mirror=1
-//! (the turn SSB's guess is made with, in place of the centre of mass's), com_r= (the centre of
-//! mass over this many disc radii).
+//! (the turn SSB's guess is made with, in place of the shared one), com_r= (the centre of mass
+//! over this many disc radii). Prints the optics the boxes share (the standard fit with the box's
+//! settings where its shifts fit, else the centre of mass's turn) and SSB's guess started from
+//! them and from the centre of mass's turn alone; ssb_out=1 writes SSB's phase with each.
 //!
 //! Writes <out stem>_plain.npy (the plain bright field), <out stem>_<method>_quick_up2.npy (from
 //! the binned patterns) and <out stem>_<method>_up1.npy, _up2.npy, _up4.npy (from the full-size
@@ -106,17 +108,74 @@ pub fn main() {
     let cm = com::com(h0, &Detector::ring(h0.det, c0[0], c0[1], 0.0, r0 * num("com_r").unwrap_or(1.0)));
     let com_turn = com::best_turn(&cm.x, &cm.y, h0.scan);
     println!("centre of mass turn {:.1} deg{} ({:.2} s)", com_turn.0, if com_turn.1 { " mirrored" } else { "" }, t.elapsed().as_secs_f64());
-    // SSB's turn: given (turn=, mirror=), else the centre of mass's.
-    let com_turn = match num("turn") {
-        Some(t) => (t, num("mirror").is_some_and(|m| m != 0.0)),
-        None => com_turn,
+    // The optics the boxes share: the standard fit with the box's settings (80 pm of smoothing,
+    // the robust fit) if its shifts fit, else the centre of mass's turn; on the binned copy, then
+    // the full-size one from it.
+    let smooth = if step_nm.is_finite() { 0.08 / step_nm } else { 2.0 };
+    let box_set = parallax::Standard { smooth, smooth_finest: smooth, robust: true, ..Default::default() };
+    let t = Instant::now();
+    let sa = parallax::align_with(h0, c0, r0, m0, Method::Standard, &box_set, None, &Stop::never());
+    let mut shared = Optics { turn: com_turn, ..base };
+    match &sa {
+        Ok(a) => {
+            let (spread, ok) = a.fits();
+            if ok {
+                shared = a.optics(&base);
+            }
+            println!("shared, quick: fit {} (spread {spread:.2} px; {:.2} s): {}", if ok { "fits" } else { "does not fit" }, t.elapsed().as_secs_f64(), said(&shared));
+            if let Some((h1, m1)) = copies.get(1).map(|c| (&c.1, c.2.as_deref())) {
+                let (c1, r1) = fourd::bright_disc(&fourd::mask::mean_without(&h1.mean, h1.det, m1), h1.det).unwrap();
+                let k = h1.bin as f64 / h0.bin as f64;
+                let t = Instant::now();
+                let f = parallax::align_with(h1, c1, r1, m1, Method::Standard, &box_set, Some(a.m.map(|row| row.map(|v| v * k))), &Stop::never()).unwrap();
+                let (spread1, ok1) = f.fits();
+                let full_o = if ok1 { f.optics(&base) } else if ok { a.optics(&base) } else { shared };
+                println!("shared, full: fit {} (spread {spread1:.2} px; {:.2} s): {}", if ok1 { "fits" } else { "does not fit" }, t.elapsed().as_secs_f64(), said(&full_o));
+            }
+        }
+        Err(e) => println!("shared: no alignment ({e}): {}", said(&shared)),
+    }
+    // SSB's turn: given (turn=, mirror=), else the shared one.
+    let start = match num("turn") {
+        Some(t) => Optics { turn: (t, num("mirror").is_some_and(|m| m != 0.0)), defocus: 0.0, astig: (0.0, 0.0), ..base },
+        None => shared,
     };
-    // SSB's guess, on the binned copy, with the centre of mass's turn.
+    // SSB's guess, on the binned copy: from the shared optics, and from the centre of mass's turn
+    // alone (as before).
     if num("ssb").is_none_or(|v| v != 0.0) && base.semi_angle.is_finite() && step_nm.is_finite() {
         let b = h0.bin as f64;
         let t = Instant::now();
-        match ssb::prepare(h0, [c0[0] * b, c0[1] * b], r0 * b, m0, &Stop::never()).and_then(|prep| ssb::guess(&prep, &Optics { turn: com_turn, ..base }, &Stop::never(), &|_| {})) {
-            Ok(g) => println!("SSB guess: {} ({:.1} s)", said(&g), t.elapsed().as_secs_f64()),
+        match ssb::prepare(h0, [c0[0] * b, c0[1] * b], r0 * b, m0, &Stop::never()) {
+            Ok(prep) => {
+                let plain = Optics { defocus: 0.0, astig: (0.0, 0.0), ..start };
+                // ssb_out=1: each one's phase written as <out>_ssb_<which>.npy.
+                let write = |which: &str, o: &Optics| {
+                    if num("ssb_out").is_some_and(|v| v != 0.0) {
+                        let phase: Vec<f32> = ssb::run(&prep, o, &Stop::never()).unwrap().iter().map(|v| v.arg()).collect();
+                        npy(&format!("{out}_ssb_{which}.npy"), h0.scan[0], h0.scan[1], &phase);
+                    }
+                };
+                write("shared", &start);
+                for (what, which, from) in [("from the shared turn", "turn", plain), ("from the shared optics", "optics", start)] {
+                    let t = Instant::now();
+                    match ssb::guess(&prep, &from, &Stop::never(), &|_| {}) {
+                        Ok(g) => {
+                            println!("SSB guess {what}: {} (signal {:.4e}; {:.1} s)", said(&g), ssb::strength(&prep, &g, &Stop::never()).unwrap_or(f64::NAN), t.elapsed().as_secs_f64());
+                            write(which, &g);
+                        }
+                        Err(e) => println!("SSB guess {what} failed: {e}"),
+                    }
+                }
+                println!("SSB signal with the shared optics: {:.4e}", ssb::strength(&prep, &start, &Stop::never()).unwrap_or(f64::NAN));
+                match ssb::guess_from(&prep, &[plain, start], &Stop::never(), &|_| {}) {
+                    Ok(g) => println!("SSB guess: {} ({:.1} s)", said(&g), t.elapsed().as_secs_f64()),
+                    Err(e) => println!("SSB guess failed: {e}"),
+                }
+                match ssb::guess(&prep, &Optics { turn: com_turn, ..base }, &Stop::never(), &|_| {}) {
+                    Ok(g) => println!("SSB guess from the centre of mass's turn: {}", said(&g)),
+                    Err(e) => println!("SSB guess from the centre of mass's turn failed: {e}"),
+                }
+            }
             Err(e) => println!("SSB guess failed: {e}"),
         }
     }

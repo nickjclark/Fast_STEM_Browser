@@ -55,6 +55,16 @@ pub const MOST_SUBSETS: usize = 256;
 /// sign, so that both give the same defocus.
 const DEFOCUS_SIGN: f64 = -1.0;
 
+/// The standard method's shifts, pixels from the fit (the larger of its two finest levels), past
+/// which they are taken not to fit (simulations 0.1 to 0.3, thin WS2 1.6 to 2.6; a simulated
+/// lattice alone 3.3 and thick MoS2 crystals 11 and more).
+pub const SCATTERED: f64 = 3.0;
+
+/// The fitted shift at the disc's edge must be this many times its uncertainty (the spread, at
+/// least half a pixel, over the root of the number of subsets) for the fit to say the turn: near
+/// focus the shifts are too small to say which way they point.
+pub const SURE: f64 = 4.0;
+
 /// How the shift matrix is found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Method {
@@ -154,6 +164,22 @@ impl Aligned {
         let n = self.scan[0] * self.scan[1];
         let contrast = splat(&self.images, n, self.scan, shifts, &self.weight, u);
         contrast.into_iter().map(|c| (self.level * (1.0 + c as f64)) as f32).collect()
+    }
+
+    /// How far the standard method's shifts are from the fit (pixels, the larger of its two finest
+    /// levels), and whether they fit: within [`SCATTERED`], and the fitted shift at the disc's
+    /// edge [`SURE`] times its uncertainty. The sharpest method has no shifts to fit: never.
+    pub fn fits(&self) -> (f64, bool) {
+        if self.method != Method::Standard || self.rounds.is_empty() {
+            return (f64::INFINITY, false);
+        }
+        let n = self.rounds.len();
+        let spread = self.rounds[n.saturating_sub(2)..].iter().map(|r| r.score).fold(0.0, f64::max);
+        let subsets = self.rounds[n - 1].groups.max(1) as f64;
+        let m = self.m;
+        let edge = (0.5 * (m[0][0] * m[0][0] + m[0][1] * m[0][1] + m[1][0] * m[1][0] + m[1][1] * m[1][1])).sqrt() * self.radius;
+        // The shifts are found to a fraction of a pixel however well they fit.
+        (spread, spread <= SCATTERED && edge >= SURE * spread.max(0.5) / subsets.sqrt())
     }
 
     /// The optics the fitted shifts say, in SSB's terms: `base` gives the wavelength, convergence
@@ -383,20 +409,42 @@ fn add_moved(to: &mut [C], spec: &[C], s: [f64; 2], f: f32, ph: usize, pw: usize
 /// to 1 / `up` of a pixel: the peak of their cross-correlation, first to half a pixel by a
 /// parabola through the highest point and its neighbours, then on a grid `up` times finer around
 /// it by a Fourier transform worked out there only (py4DSTEM's `align_images_fourier`).
-/// `smooth` (pixels) smooths the cross-correlation first.
+/// `smooth` (pixels): the peak is first found on the cross-correlation smoothed by a Gaussian that
+/// wide, which keeps it off the lattice's own spacings and off noise, and then on the plain one
+/// within that width of it: smoothing an uneven peak moves it (a defocus of 5 nm read as 6.2 on
+/// simulations with the peak taken from the smoothed one).
 fn best_shift(reference: &[C], b: &[C], ph: usize, pw: usize, up: usize, smooth: f64, back: (&dyn rustfft::Fft<f32>, &dyn rustfft::Fft<f32>)) -> [f64; 2] {
-    let g = |i: usize, n: usize| if smooth > 0.0 { (-2.0 * (std::f64::consts::PI * smooth * freq(i, n)).powi(2)).exp() as f32 } else { 1.0 };
-    let (gy, gx): (Vec<f32>, Vec<f32>) = ((0..ph).map(|i| g(i, ph)).collect(), (0..pw).map(|i| g(i, pw)).collect());
-    let mut cc: Vec<C> = reference.iter().zip(b).enumerate().map(|(i, (a, b))| a * b.conj() * (gy[i / pw] * gx[i % pw])).collect();
-    let spectrum = cc.clone();
+    let spectrum: Vec<C> = reference.iter().zip(b).map(|(a, b)| a * b.conj()).collect();
+    let mut cc = spectrum.clone();
     fft2(&mut cc, ph, pw, back.0, back.1);
-    let (mut top, mut at) = (f32::NEG_INFINITY, 0usize);
-    for (i, v) in cc.iter().enumerate() {
-        if v.re > top {
-            (top, at) = (v.re, i);
+    let top_of = |cc: &[C]| cc.iter().enumerate().fold((f32::NEG_INFINITY, 0usize), |t, (i, v)| if v.re > t.0 { (v.re, i) } else { t }).1;
+    let (y0, x0) = if smooth > 0.0 {
+        let g = |i: usize, n: usize| (-2.0 * (std::f64::consts::PI * smooth * freq(i, n)).powi(2)).exp() as f32;
+        let (gy, gx): (Vec<f32>, Vec<f32>) = ((0..ph).map(|i| g(i, ph)).collect(), (0..pw).map(|i| g(i, pw)).collect());
+        let mut s: Vec<C> = spectrum.iter().enumerate().map(|(i, v)| v * (gy[i / pw] * gx[i % pw])).collect();
+        fft2(&mut s, ph, pw, back.0, back.1);
+        let at = top_of(&s);
+        // The plain cross-correlation's highest point within the smoothing's width.
+        let reach = smooth.ceil().max(1.0) as i64;
+        let (ys, xs) = ((at / pw) as i64, (at % pw) as i64);
+        let mut best = (f32::NEG_INFINITY, ys, xs);
+        for dy in -reach..=reach {
+            for dx in -reach..=reach {
+                if ((dy * dy + dx * dx) as f64) > smooth.max(1.0).powi(2) + 0.5 {
+                    continue;
+                }
+                let (y, x) = ((ys + dy).rem_euclid(ph as i64), (xs + dx).rem_euclid(pw as i64));
+                let v = cc[y as usize * pw + x as usize].re;
+                if v > best.0 {
+                    best = (v, y, x);
+                }
+            }
         }
-    }
-    let (y0, x0) = (at / pw, at % pw);
+        (best.1 as usize, best.2 as usize)
+    } else {
+        let at = top_of(&cc);
+        (at / pw, at % pw)
+    };
     let v = |y: usize, x: usize| cc[(y % ph) * pw + x % pw].re as f64;
     let parabola = |a: f64, b: f64, c: f64| {
         let d = 4.0 * b - 2.0 * a - 2.0 * c;
@@ -962,6 +1010,54 @@ pub(crate) mod tests {
         // Mirrored: the pattern's axes swapped, then turned.
         let f = optics_of([[0.0, 0.5], [0.5, 0.0]], 2.5e-3, &base());
         assert!(f.turn.1 && (f.defocus - DEFOCUS_SIGN * 20.0).abs() < 1e-9 && f.turn.0.abs() < 1e-9, "{f:?}");
+    }
+
+    #[test]
+    fn smoothing_finds_the_peak_without_moving_it() {
+        // A sharp spot moved by (2.25, -1.5), beside a faint broad one to one side: the
+        // cross-correlation's peak is uneven. Smoothed, its top moves towards the broad side; the
+        // shift found is still the plain peak's.
+        let (ph, pw) = (64usize, 64usize);
+        let (rf, cf, rb, cb) = (fft::complex_plan(pw, false), fft::complex_plan(ph, false), fft::complex_plan(pw, true), fft::complex_plan(ph, true));
+        let spot = |x: f64, y: f64, cx: f64, cy: f64, s: f64| (-((x - cx).powi(2) + (y - cy).powi(2)) / (2.0 * s * s)).exp();
+        let image = |f: &dyn Fn(f64, f64) -> f64| -> Vec<C> {
+            let mut d: Vec<C> = (0..ph * pw).map(|i| Complex::new(f((i % pw) as f64, (i / pw) as f64) as f32, 0.0)).collect();
+            fft2(&mut d, ph, pw, &*rf, &*cf);
+            d
+        };
+        let reference = image(&|x, y| spot(x, y, 30.0, 30.0, 0.8));
+        let moved = image(&|x, y| spot(x, y, 32.25, 28.5, 0.8));
+        let uneven = image(&|x, y| spot(x, y, 32.25, 28.5, 0.8) + 0.1 * spot(x, y, 37.0, 28.5, 4.0));
+        let back = (&*rb as &dyn rustfft::Fft<f32>, &*cb as &dyn rustfft::Fft<f32>);
+        let truth = best_shift(&reference, &moved, ph, pw, 20, 0.0, back);
+        assert!((truth[0].abs() - 2.25).abs() < 0.06 && (truth[1].abs() - 1.5).abs() < 0.06, "{truth:?}");
+        let got = best_shift(&reference, &uneven, ph, pw, 20, 2.0, back);
+        // The top of the smoothed cross-correlation: the reference smoothed, the peak then taken
+        // as it is.
+        let g = |i: usize, n: usize| (-2.0 * (std::f64::consts::PI * 2.0 * freq(i, n)).powi(2)).exp() as f32;
+        let smoothed: Vec<C> = reference.iter().enumerate().map(|(i, v)| v * (g(i / pw, ph) * g(i % pw, pw))).collect();
+        let top = best_shift(&smoothed, &uneven, ph, pw, 20, 0.0, back);
+        let off = |a: [f64; 2]| (a[0] - truth[0]).hypot(a[1] - truth[1]);
+        assert!(off(got) < 0.1 && off(top) > 0.3, "found {got:?}, smoothed top {top:?}, against {truth:?}");
+    }
+
+    #[test]
+    fn the_fit_fits_when_its_shifts_are_close_to_it_and_large_enough() {
+        let fitted = |m: [[f64; 2]; 2], scores: [f64; 2], subsets: usize| {
+            let round = |score: f64| Round { groups: subsets, m, score, found: Vec::new() };
+            Aligned { scan: [8, 8], images: Vec::new(), at: Vec::new(), weight: Vec::new(), level: 1.0, radius: 10.0, group: 1, m, method: Method::Standard, rounds: vec![round(9.0), round(scores[0]), round(scores[1])] }
+        };
+        // Half a scan pixel a pattern pixel: 5 at the disc's edge.
+        let m = [[0.5, 0.0], [0.0, 0.5]];
+        assert_eq!(fitted(m, [0.2, 0.1], 100).fits(), (0.2, true));
+        // Thin WS2: 2 pixels from the fit, 4 at the edge.
+        assert!(fitted([[0.4, 0.0], [0.0, 0.4]], [1.7, 2.1], 97).fits().1);
+        // Scattered: a lattice alone, a thick crystal.
+        assert!(!fitted(m, [3.3, 3.4], 177).fits().1 && !fitted(m, [12.0, 0.0], 256).fits().1);
+        // Close to the fit, but too small to say which way they point (near focus).
+        assert!(!fitted([[0.01, 0.0], [0.0, 0.01]], [0.5, 0.4], 177).fits().1);
+        // The sharpest method has no shifts to fit.
+        assert!(!Aligned { method: Method::Sharpest, ..fitted(m, [0.1, 0.1], 100) }.fits().1);
     }
 
     #[test]

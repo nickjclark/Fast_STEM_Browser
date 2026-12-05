@@ -4,9 +4,9 @@
 use std::sync::Arc;
 
 use super::detector::{VirtualDetector, data_of, step_of};
-use super::reporting;
+use super::{optics, reporting};
+use crate::fourd::bright_disc;
 use crate::fourd::ssb::{self, Optics, Prepared};
-use crate::fourd::{Detector, bright_disc, com};
 use crate::graph::{BoxDef, Data, DataKind, Feed, Image, In, InputDef, Job, Made, OutputDef, Part, Pass, Runs, Scan, Shape, Values};
 use crate::filters::{FilterError, Kind, ParamDef, Params, Quality, Unit, Value};
 use crate::ResultId;
@@ -144,9 +144,9 @@ impl BoxDef for Ssb {
             ParamDef { label: "Beam energy", kind: auto(10.0, 1000.0, "kV"), default: Value::Num(f64::NAN), show_if: None },
             ParamDef { label: "Convergence", kind: auto(1.0, 100.0, "mrad"), default: Value::Num(f64::NAN), show_if: None },
             ParamDef { label: "Scan step", kind: auto(1.0, 10000.0, "pm"), default: Value::Num(f64::NAN), show_if: None },
-            ParamDef { label: "Defocus", kind: num(-1000.0, 1000.0, "nm"), default: Value::Num(0.0), show_if: None },
-            ParamDef { label: "A1", kind: num(-1000.0, 1000.0, "nm"), default: Value::Num(0.0), show_if: None },
-            ParamDef { label: "A1 angle", kind: angle.clone(), default: Value::Num(0.0), show_if: None },
+            ParamDef { label: "Defocus", kind: auto(-1000.0, 1000.0, "nm"), default: Value::Num(f64::NAN), show_if: None },
+            ParamDef { label: "A1", kind: auto(-1000.0, 1000.0, "nm"), default: Value::Num(f64::NAN), show_if: None },
+            ParamDef { label: "A1 angle", kind: auto(-180.0, 180.0, "°"), default: Value::Num(f64::NAN), show_if: None },
             ParamDef { label: "A2", kind: num(-10000.0, 10000.0, "nm"), default: Value::Num(0.0), show_if: None },
             ParamDef { label: "A2 angle", kind: angle, default: Value::Num(0.0), show_if: None },
             ParamDef { label: "Cs", kind: num(-10000.0, 10000.0, "µm"), default: Value::Num(0.0), show_if: None },
@@ -179,27 +179,49 @@ impl BoxDef for Ssb {
         let first = self.first_step(job, scan, false, &last)?;
         last.first[0] = Some(first.clone());
         job.kept.put(last.bytes(), Last { first: last.first.clone(), guessed: last.guessed });
-        // The turn: as set, else the centre of mass over the bright disc.
-        let (held, _, _) = data_of(scan, Pass::Quick);
-        let (typed_turn, mirror) = (Self::num(v, Self::TURN), v.get(Self::MIRROR).is_some_and(|v| v.choice() & 1 == 1));
-        let turn = if typed_turn.is_nan() {
-            let (c, r) = first.disc;
-            let disc = Detector::ring(held.det, c[0], c[1], 0.0, r);
-            let cm = com::com_while(held, &disc, job.stop).map_err(failed)?;
-            com::best_turn(&cm.x, &cm.y, held.scan)
-        } else {
-            (typed_turn, mirror)
-        };
-        let mut optics = Optics {
+        // The optics: each as typed, else the ones the 4D boxes share for the scan (see `optics`),
+        // SSB's guess made for them when the parallax fit does not fit.
+        let (stop, progress, note) = (job.stop, job.progress, job.note);
+        let typed = |i: usize| Some(Self::num(v, i)).filter(|n| !n.is_nan());
+        let base = Optics {
             wavelength: ssb::wavelength_nm(kv * 1e3),
             semi_angle: mrad * 1e-3,
             step: pm * 1e-3,
-            turn,
-            defocus: Self::num(v, Self::DEFOCUS),
-            astig: (Self::num(v, Self::A1), Self::num(v, Self::A1_ANGLE)),
+            turn: (0.0, false),
+            defocus: 0.0,
+            astig: (0.0, 0.0),
             trefoil: (Self::num(v, Self::A2), Self::num(v, Self::A2_ANGLE)),
             cs: Self::num(v, Self::CS) * 1e3,
         };
+        let shared = |full: bool| -> Result<Optics, FilterError> {
+            let (f, _) = reporting(progress, note, || optics::found(scan, full, false, stop)).map_err(failed)?;
+            if f.needs_guess(&base) {
+                reporting(progress, note, || f.guess_with(&first.prep, &base, stop, &|fr| crate::fourd::report(fr, "Guessing the probe"))).map_err(failed)?;
+            }
+            Ok(f.optics(&base))
+        };
+        // With every setting typed, nothing is shared.
+        let all_typed = [Self::TURN, Self::DEFOCUS, Self::A1, Self::A1_ANGLE].iter().all(|i| typed(*i).is_some());
+        let chosen = |s: Option<Optics>| -> (Optics, Vec<(usize, f64)>) {
+            let s = s.unwrap_or(base);
+            let mut o = base;
+            let mut told = Vec::new();
+            for (i, now, auto) in [(Self::DEFOCUS, &mut o.defocus, s.defocus), (Self::A1, &mut o.astig.0, s.astig.0), (Self::A1_ANGLE, &mut o.astig.1, s.astig.1)] {
+                *now = typed(i).unwrap_or(auto);
+                if typed(i).is_none() {
+                    told.push((i, auto));
+                }
+            }
+            match typed(Self::TURN) {
+                Some(t) => o.turn = (t, v.get(Self::MIRROR).is_some_and(|v| v.choice() & 1 == 1)),
+                None => {
+                    o.turn = s.turn;
+                    told.extend([(Self::TURN, s.turn.0), (Self::MIRROR, s.turn.1 as u8 as f64)]);
+                }
+            }
+            (o, told)
+        };
+        let (mut optics, auto) = chosen(if all_typed { None } else { Some(shared(false)?) });
         // What Auto chose, and what a guess found, go back to the settings.
         let mut told: Vec<(usize, f64)> = Vec::new();
         for (i, now) in [(Self::BEAM, kv), (Self::CONVERGENCE, mrad), (Self::STEP, pm)] {
@@ -207,21 +229,22 @@ impl BoxDef for Ssb {
                 told.push((i, now));
             }
         }
-        if typed_turn.is_nan() {
-            told.extend([(Self::TURN, turn.0), (Self::MIRROR, turn.1 as u8 as f64)]);
-        }
+        told.extend(auto);
         let count = Self::guesses(v);
         if last.guessed.is_some_and(|g| g != count) {
-            let start = Optics { defocus: 0.0, astig: (0.0, 0.0), ..optics };
-            let (stop, progress, note) = (job.stop, job.progress, job.note);
-            let found = reporting(progress, note, || ssb::guess(&first.prep, &start, stop, &|fr| crate::fourd::report(fr, "Guessing the probe"))).map_err(failed)?;
+            // Started from the turn as used with no aberrations, and from the shared defocus and
+            // astigmatism too; the one SSB's signal is strongest with kept.
+            let plain = Optics { defocus: 0.0, astig: (0.0, 0.0), ..optics };
+            let starts = if all_typed { vec![plain] } else { vec![plain, Optics { turn: optics.turn, ..shared(false)? }] };
+            let found = reporting(progress, note, || ssb::guess_from(&first.prep, &starts, stop, &|fr| crate::fourd::report(fr, "Guessing the probe"))).map_err(failed)?;
             optics = Optics { defocus: found.defocus, astig: found.astig, trefoil: found.trefoil, cs: found.cs, ..optics };
+            told.retain(|t| ![Self::DEFOCUS, Self::A1, Self::A1_ANGLE].contains(&t.0));
             told.extend([(Self::GUESS, count as f64), (Self::DEFOCUS, found.defocus), (Self::A1, found.astig.0), (Self::A1_ANGLE, found.astig.1), (Self::A2, found.trefoil.0), (Self::A2_ANGLE, found.trefoil.1), (Self::CS, found.cs * 1e-3)]);
         }
         last.guessed = Some(count);
         job.kept.put(last.bytes(), Last { first: last.first.clone(), guessed: last.guessed });
         if let Some(s) = job.slow {
-            s.lock().unwrap().values = told;
+            s.lock().unwrap().values = told.clone();
         }
         job.stop.check()?;
         let made = self.phase(job, scan, &first, &optics)?;
@@ -234,6 +257,16 @@ impl BoxDef for Ssb {
         let full = self.first_step(job, scan, true, &last)?;
         last.first[1] = Some(full.clone());
         job.kept.put(last.bytes(), Last { first: last.first.clone(), guessed: last.guessed });
+        // The full-size patterns' shared optics, unless a guess was made just now.
+        if !all_typed && !told.iter().any(|t| t.0 == Self::GUESS) {
+            let (o, auto) = chosen(Some(shared(true)?));
+            optics = o;
+            told.retain(|t| !auto.iter().any(|a| a.0 == t.0));
+            told.extend(auto);
+            if let Some(s) = job.slow {
+                s.lock().unwrap().values = told.clone();
+            }
+        }
         let made = self.phase(job, scan, &full, &optics)?;
         emit(made.clone(), Quality::Complete);
         Ok(made)
@@ -251,7 +284,7 @@ impl BoxDef for Ssb {
     fn summary(&self, v: &Params, _: &[Vec<Feed>]) -> String {
         let (turn, mirror) = (Self::num(v, Self::TURN), v.get(Self::MIRROR).is_some_and(|v| v.choice() & 1 == 1));
         let mut s = String::new();
-        if Self::num(v, Self::DEFOCUS) != 0.0 {
+        if !Self::num(v, Self::DEFOCUS).is_nan() {
             s += &format!("Defocus {:.1} nm", Self::num(v, Self::DEFOCUS));
         }
         if !turn.is_nan() {
@@ -270,6 +303,10 @@ impl BoxDef for Ssb {
     }
     fn button(&self) -> Option<(usize, &'static str)> {
         Some((Self::GUESS, "Guess"))
+    }
+    /// Guess writes what it found: the aberrations, Defocus and A1 among them though on Auto.
+    fn button_writes(&self, i: usize, kind: &Kind) -> bool {
+        matches!(kind, Kind::Num { .. }) || [Self::DEFOCUS, Self::A1, Self::A1_ANGLE].contains(&i)
     }
 }
 
@@ -357,15 +394,19 @@ mod tests {
     }
 
     #[test]
-    fn an_auto_turn_is_the_one_the_centre_of_mass_finds_and_is_reported() {
+    fn an_auto_turn_is_the_shared_one_and_is_reported() {
         let (scan, path) = simulated("ssb2");
         let held = scan.held.clone();
         let (c, r) = bright_disc(&held.mean, held.det).unwrap();
-        let cm = com::com(&held, &Detector::ring(held.det, c[0], c[1], 0.0, r));
-        let turn = com::best_turn(&cm.x, &cm.y, held.scan);
         let report = Mutex::new(SlowReport::default());
         let (made, _) = run_on(&scan, &settings(f64::NAN, 0.0, 0), Pass::Full, &Slot::default(), Some(&report));
         let got = phase(made.unwrap());
+        // The probe is in focus: the parallax shifts are too small to say the turn, which is the
+        // centre of mass's.
+        let (found, _) = optics::found(&scan, false, false, &Stop::never()).unwrap();
+        let cm = crate::fourd::com::com(&held, &crate::fourd::Detector::ring(held.det, c[0], c[1], 0.0, r));
+        assert!(!found.fits && found.turn() == crate::fourd::com::best_turn(&cm.x, &cm.y, held.scan));
+        let turn = found.turn();
         let prep = ssb::prepare(&held, [c[0], c[1]], r, None, &Stop::never()).unwrap();
         let want: Vec<f32> = ssb::run(&prep, &Optics { turn, ..optics(&scan, 0.0) }, &Stop::never()).unwrap().iter().map(|v| v.arg()).collect();
         close(&got.data.to_vec(), &want);
@@ -455,7 +496,11 @@ mod tests {
         let units: Vec<&str> = b.params(&[]).iter().map(|d| match d.kind { Kind::Num { unit: Unit::Text(t), .. } | Kind::Auto { unit: Unit::Text(t), .. } => t, _ => "" }).collect();
         assert_eq!(units, ["kV", "mrad", "pm", "nm", "nm", "°", "nm", "°", "µm", "°", "", ""]);
         assert_eq!((b.bar(), b.button()), (true, Some((Ssb::GUESS, "Guess"))));
-        assert_eq!(b.summary(&settings(f64::NAN, 0.0, 0), &[]), "");
+        // Guess writes the aberrations it found, Defocus and A1 though they are on Auto, and not
+        // the turn or the beam's settings that Auto took.
+        let writes: Vec<usize> = b.params(&[]).iter().enumerate().filter(|(i, d)| b.button_writes(*i, &d.kind)).map(|(i, _)| i).collect();
+        assert_eq!(writes, [Ssb::DEFOCUS, Ssb::A1, Ssb::A1_ANGLE, Ssb::A2, Ssb::A2_ANGLE, Ssb::CS]);
+        assert_eq!(b.summary(&b.params(&[]).into_iter().map(|d| d.default).collect(), &[]), "");
         assert_eq!(b.summary(&settings(30.0, 2.5, 0), &[]), "Defocus 2.5 nm, Turn 30°");
         let feed = vec![vec![Feed { shape: Shape::FourD { scan: [8, 8], det: [16, 16], scan_step: Some((0.5, "nm".into())), det_step: None, convergence: None, kv: None, quad: false }, v: Vec::new() }]];
         let Shape::Image { info, values, .. } = &b.shapes(&settings(0.0, 0.0, 0), &feed)[0] else { panic!("not an image") };

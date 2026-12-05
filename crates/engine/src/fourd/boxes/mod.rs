@@ -5,6 +5,7 @@ mod detector;
 #[cfg(test)]
 mod masked_tests;
 mod mean_pattern;
+mod optics;
 mod parallax;
 mod prepare;
 mod profile;

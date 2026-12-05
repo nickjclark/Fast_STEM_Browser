@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use super::detector::{VirtualDetector, data_of, step_of};
+use super::{optics, reporting};
 use crate::fourd::shapes::DetShape;
 use crate::fourd::{Detector, bright_disc, com};
 use crate::graph::{BoxDef, Data, DataKind, Feed, Image, In, InputDef, Job, Made, OutputDef, Part, Shape, Values};
@@ -119,7 +120,7 @@ impl BoxDef for CentreOfMass {
         job.stop.check()?;
         let failed = |e: String| if job.stop.stale() { FilterError::Cancelled } else { FilterError::Msg(e) };
         let shape = VirtualDetector::placed(job.v, scan)?;
-        let (held, mask, _) = data_of(scan, job.pass);
+        let (held, mask, full) = data_of(scan, job.pass);
         let area = match &shape {
             Some(s) => s.pixels(held.det, held.bin, mask),
             None => Detector { pixels: (0..(held.det[0] * held.det[1]) as u32).map(|p| (p, 1.0)).collect() }.without(mask),
@@ -146,8 +147,18 @@ impl BoxDef for CentreOfMass {
             }
         };
         job.stop.check()?;
+        // The turn: as typed, else the one the 4D boxes share for the scan (see `optics`), else
+        // the least curl of this field.
         let (deg, mirror) = Self::turn(job.v);
-        let (deg, flip) = if deg.is_nan() { com::best_turn(&field.x, &field.y, held.scan) } else { (deg, mirror) };
+        let (deg, flip) = if deg.is_nan() {
+            match reporting(job.progress, job.note, || optics::found(scan, full, false, job.stop)) {
+                Ok((f, _)) => f.turn(),
+                Err(e) if job.stop.stale() => return Err(failed(e)),
+                Err(_) => com::best_turn(&field.x, &field.y, held.scan),
+            }
+        } else {
+            (deg, mirror)
+        };
         if let Some(s) = job.slow {
             s.lock().unwrap().values = vec![(Self::TURN, deg), (Self::MIRROR, flip as u8 as f64)];
         }
@@ -311,7 +322,8 @@ mod tests {
             let disc = bright_disc(&held.mean, held.det).unwrap().0;
             // The whole pattern, the turn found and set by hand, and mirrored.
             let c = field(&all.clone().without(scan.left_out.as_ref().map(|m| m.as_slice())), disc);
-            let (deg, flip) = com::best_turn(&c.x, &c.y, [8, 8]);
+            // Auto: the turn the 4D boxes share for the scan.
+            let (deg, flip) = optics::found(&scan, false, false, &Stop::never()).unwrap().0.turn();
             let report = Mutex::new(SlowReport::default());
             let got = run_on(&def, &scan, &settings(0, &[], f64::NAN, false), Pass::Full, &Slot::default(), Some(&report));
             for (g, w) in got.iter().zip(by_hand(&c, deg, flip)) {
