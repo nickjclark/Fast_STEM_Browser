@@ -1042,6 +1042,10 @@ fn main() -> eframe::Result {
             let t_wg = t_main.elapsed().as_secs_f64() * 1e3;
             let rs = cc.wgpu_render_state.as_ref().expect("wgpu renderer");
             let up: picture::view::Uploaded = Arc::new(Mutex::new(None));
+            // The card's largest texture, known before the first frame: the thumbnails' texture is
+            // made before it, and egui would otherwise take 2048.
+            let side = rs.device.limits().max_texture_dimension_2d as usize;
+            cc.egui_ctx.input_mut(|i| i.max_texture_side = side);
             let gpu = picture::view::init(rs, up.clone());
             style::fonts(&cc.egui_ctx);
             let mut app = App::new(cc.egui_ctx.clone(), args, cache, thumbs_dir, up, gpu, t_main);
