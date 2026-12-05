@@ -1,6 +1,6 @@
 //! A list record (the filters of an older saved file) on a file with fewer channels than it needs.
 
-mod list_engine;
+use crate::list_engine;
 
 use fsb_engine::filters::{ImageInfo, Plane, Registry};
 

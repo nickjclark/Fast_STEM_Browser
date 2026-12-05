@@ -34,8 +34,7 @@ Implement the `Filter` trait (`crates/engine/src/filters/basic.rs` has short exa
 the FFT peak mask and Strain (GPA) are in `pca_layer.rs`, `bragg.rs` and `gpa.rs`) and add one line
 to `Registry::builtin` in `crates/engine/src/filters/mod.rs`. Its controls, previews, caching and
 cancelling then work without further code. Slow filters (Patch-PCA, Noise2Void) use the same trait
-with `slow()` and `iterate()`; `crates/engine/tests/layers.rs` checks this with a fake slow filter
-that is in no menu. A filter that changes the image's size implements `output_info` and
+with `slow()` and `iterate()`. A filter that changes the image's size implements `output_info` and
 `apply_plane` (`filters/geometry.rs`).
 
 How the window treats it is said by the filter too, through trait methods with defaults: the view
@@ -64,9 +63,8 @@ optional: a metadata reader (key facts and everything recorded, from one opening
 `metadata.rs`), whether it holds 4D-STEM data (`fourd` and `open_4d`) or spectrum images, and what
 a save from it carries (`source_info`). The folder listing, the Open dialog, opening, thumbnails,
 Info, the metadata filter and saving then find it by its extensions. Put the reader itself in
-`crates/engine/src/reader/`. `formats::tests` checks that every format is found by each of its
-extensions; add a test that writes a small file of the new kind (`crates/engine/tests/tiff.rs`
-and `hspy.rs` are examples).
+`crates/engine/src/reader/`. Add a test that writes a small file of the new kind to
+`crates/engine/tests/reading/` (`tiff.rs` and `hspy.rs` are examples).
 
 ## Tests
 
@@ -80,11 +78,10 @@ builds and tests everything but `crates/devtools` (`cargo test --workspace` buil
 and check programs there too). The rest is run only by a change that touches it: the MP4 tests
 (they need the `mp4` feature: Setup, above), the trainer's tests and the checks in `verify/`.
 
-Tests generate their own data. Four tests are marked `#[ignore]`: two that run the real
-Noise2Void trainer (`crates/engine/tests/n2v.rs`, with `STEM_N2V_TRAINER` naming the program),
-the add-on's download (`crates/engine/tests/n2v_addon.rs`, about 200 MB) and a timing of video
-export (`crates/engine/tests/video_export.rs`). Run them with
-`cargo test -p fsb_engine -- --ignored`.
+Tests generate their own data. The engine's tests are in four programs in `crates/engine/tests/`:
+`reading` (each file format), `saving` (what is written reads back the same, and old saved files
+still load), `numbers` (the filters' and the spectrum maths' values) and `tiff_limits`, which needs
+a program of its own.
 
 The trainer is outside the workspace and has its own tests: see
 [crates/n2v_train/README.md](crates/n2v_train/README.md). The checks against the Python

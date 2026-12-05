@@ -1,4 +1,4 @@
-"""Write numpy's reading of a folder of .npy files, for crates/engine/tests/npy.rs to compare with
+"""Write numpy's reading of a folder of .npy files, for crates/engine/tests/reading/npy.rs to compare with
 the viewer's.
 
     python -I engine/npy_reference.py <folder>

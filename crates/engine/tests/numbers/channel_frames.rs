@@ -1,7 +1,7 @@
 //! Channel mix on a series: the other channel's frame must be the same moment in time. A channel
 //! with fewer frames is reported, as Save does. A single-frame channel goes with every frame.
 
-mod list_engine;
+use crate::list_engine;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

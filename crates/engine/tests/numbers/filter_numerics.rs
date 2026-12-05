@@ -1,7 +1,7 @@
 //! Numerical checks of the image filters on small synthetic images. Each test prints the
 //! numbers it checks (run with `--nocapture`).
 
-mod list_engine;
+use crate::list_engine;
 
 use std::f64::consts::{PI, TAU};
 use std::sync::Mutex;
