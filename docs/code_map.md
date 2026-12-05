@@ -69,7 +69,7 @@ No window code. The window uses it through `graph::Engine` (the filters) and the
 
 ## Tests
 
-Tests sit beside their code: a file's tests are in `x_tests.rs` next to `x.rs`. The engine's
+Tests sit beside their code: at the end of a file, or in `x_tests.rs` next to `x.rs` when long. The engine's
 larger tests are four programs in `crates/engine/tests/`: `reading`, `saving`, `numbers` and
 `tiff_limits`; `tests/common/list_engine.rs` runs a list of filters on one image for them.
 Test one crate with `cargo test -p <crate>`, one engine program with
