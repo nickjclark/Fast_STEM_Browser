@@ -2,13 +2,20 @@
 
 use std::sync::Arc;
 
+use super::reporting;
+use super::upsample::{self, Up};
 use crate::fourd::shapes::{DetShape, Preset, RegionKind, disc_on, ring_text};
 use crate::fourd::{Detector, Held, bright_disc};
-use crate::graph::{BoxDef, Data, DataKind, Feed, Image, In, InputDef, Job, Made, OutputDef, Part, Pass, Scan, Shape, Values};
+use crate::graph::{BoxDef, Data, DataKind, Feed, Image, In, InputDef, Job, Made, OutputDef, Part, Pass, Runs, Scan, Shape, Values};
 use crate::filters::{FilterError, ImageInfo, Kind, ParamDef, Params, Quality, Value};
 use crate::ResultId;
 
 /// A scan's image for a detector: the sum of the pattern pixels it covers, at each scan position.
+///
+/// Upsample (2 or 4) gives a detector inside the bright disc (BF, ABF, a disc or ring drawn there)
+/// on a grid that many times finer than the scan, each pixel's image moved back by its parallax
+/// shift (`upsample`). It then runs in the background. Sum, ADF and HAADF lie outside the disc,
+/// where there are no shifts: Upsample does nothing for them.
 ///
 /// Its Shape holds the detector's pattern pixels (full-size patterns, x then y): a disc's centre
 /// and radius, a ring's centre and two radii, a rectangle's two corners, a polygon's corners. For
@@ -23,12 +30,34 @@ impl VirtualDetector {
     /// `points`, `set_choice` and `set_shape`.
     pub(crate) const DETECTOR: usize = 0;
     pub(crate) const SHAPE: usize = 1;
+    pub const UPSAMPLE: usize = 2;
     /// What the Detector setting offers, in order.
     pub const DETECTORS: &'static [&'static str] = &["Sum", "BF", "ABF", "ADF", "HAADF", "Disc", "Ring", "Rectangle", "Polygon"];
     const DISC: usize = 5;
     const RING: usize = 6;
     const RECT: usize = 7;
     const POLYGON: usize = 8;
+
+    /// The upsampling the settings give: 1 for Sum, ADF and HAADF, which lie outside the bright disc.
+    pub fn upsampling(v: &Params) -> usize {
+        if matches!(Self::choice(v), 0 | 3 | 4) { 1 } else { upsample::factor(v, Self::UPSAMPLE) }
+    }
+
+    /// The Upsample setting's choices.
+    pub const UPSAMPLE_CHOICES: &'static [&'static str] = upsample::CHOICES;
+
+    /// Sets the Upsample choice (an index into `UPSAMPLE_CHOICES`).
+    pub fn set_upsample(v: &mut Params, choice: usize) {
+        while v.len() <= Self::UPSAMPLE {
+            v.push(Value::Choice(0));
+        }
+        v[Self::UPSAMPLE] = Value::Choice(choice);
+    }
+
+    /// Whether Upsample can do anything for the detector the settings choose.
+    pub fn can_upsample(v: &Params) -> bool {
+        !matches!(Self::choice(v), 0 | 3 | 4)
+    }
 
     /// Which Detector choice is a ready-made one.
     pub fn preset(choice: usize) -> Option<Preset> {
@@ -160,6 +189,70 @@ impl Last {
     }
 }
 
+/// What an upsampled detector keeps: for each of the patterns (the binned ones and the full-size
+/// ones), the detector, the upsampling, and its image and note.
+#[derive(Default)]
+struct UpLast(Vec<(ResultId, Detector, usize, Arc<Vec<f32>>, String)>);
+
+impl VirtualDetector {
+    /// The detector's image upsampled `u` times: from the binned patterns first, handed over, then
+    /// from the full-size ones. The note says how much of the detector was outside the bright
+    /// disc, or why nothing was upsampled.
+    fn run_upsampled(&self, job: &Job, scan: &Scan, shape: &DetShape, u: usize, emit: &mut dyn FnMut(Made, Quality)) -> Result<Made, FilterError> {
+        let failed = |e: String| if job.stop.stale() { FilterError::Cancelled } else { FilterError::Msg(e) };
+        let passes: &[bool] = if upsample::two_passes(scan) { &[false, true] } else { &[true] };
+        let name = Self::DETECTORS[Self::choice(job.v)];
+        let step = step_of(scan).map(|(s, unit)| (s / u as f64, unit));
+        let [h, w] = scan.held.scan;
+        let info = Arc::new(Self::info([h * u, w * u], step, name));
+        let mut last = job.kept.get::<UpLast>().map(|l| UpLast(l.0.clone())).unwrap_or_default();
+        let mut made = Vec::new();
+        for (i, &full) in passes.iter().enumerate() {
+            job.stop.check()?;
+            let (held, mask, _) = data_of(scan, if full { Pass::Full } else { Pass::Quick });
+            let det = shape.pixels(held.det, held.bin, mask);
+            let kept = last.0.iter().find(|k| k.0 == held.id() && k.1 == det && k.2 == u).map(|k| (k.3.clone(), k.4.clone()));
+            let (image, note) = match kept {
+                Some(k) => k,
+                None => {
+                    let up = reporting(job.progress, job.note, || upsample::upsampled(scan, full, &det, None, u, job.stop)).map_err(failed)?;
+                    let (image, note) = match up {
+                        Up::Done(up, outside) => (up.image, upsample::outside_note(outside).unwrap_or_default()),
+                        Up::Not(why) => {
+                            let plain = held.images_while(&[&det.pixels], job.stop).map_err(failed)?.remove(0);
+                            (upsample::enlarged(&plain, held.scan, u), why)
+                        }
+                    };
+                    let image = Arc::new(image);
+                    last.0.retain(|k| k.0 != held.id());
+                    last.0.insert(0, (held.id(), det, u, image.clone(), note.clone()));
+                    last.0.truncate(2);
+                    let bytes = last.0.iter().map(|k| 4 * k.3.len() as u64 + 8 * k.1.pixels.len() as u64).sum();
+                    job.kept.put(bytes, UpLast(last.0.clone()));
+                    (image, note)
+                }
+            };
+            if let Some(s) = job.slow {
+                s.lock().unwrap().text = upper_first(&note);
+            }
+            made = vec![Some(Data::Image(Image { data: image.to_vec().into(), w: info.w, h: info.h, frames: 1, part: Part::whole(info.w, info.h, 1), info: info.clone(), values: Values::counts() }))];
+            if i + 1 < passes.len() {
+                emit(made.clone(), Quality::Interim);
+            }
+        }
+        Ok(made)
+    }
+}
+
+/// A note's text with its first letter a capital.
+pub(super) fn upper_first(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().chain(c).collect(),
+        None => String::new(),
+    }
+}
+
 /// What the detector's image is made from: the patterns, and which of the scan's masks go with them.
 pub(super) fn data_of(scan: &Scan, pass: Pass) -> (&Arc<Held>, Option<&[bool]>, bool) {
     match (&scan.full, pass) {
@@ -188,22 +281,27 @@ impl BoxDef for VirtualDetector {
         vec![
             ParamDef { label: "Detector", kind: Kind::Choice(Self::DETECTORS), default: Value::Choice(0), show_if: None },
             ParamDef { label: "Shape", kind: Kind::Points, default: Value::Weights(Vec::new()), show_if: None },
+            ParamDef { label: "Upsample", kind: Kind::Choice(upsample::CHOICES), default: Value::Choice(0), show_if: None },
         ]
     }
     fn shapes(&self, v: &Params, inputs: &[Vec<Feed>]) -> Vec<Shape> {
+        let u = Self::upsampling(v);
         vec![match inputs.first().and_then(|w| w.first()).map(|f| &f.shape) {
-            Some(Shape::FourD { scan, scan_step, .. }) => Shape::Image { info: Self::info(*scan, scan_step.clone(), Self::DETECTORS[Self::choice(v)]), frames: 1, values: Values::counts() },
+            Some(Shape::FourD { scan, scan_step, .. }) => Shape::Image { info: Self::info([scan[0] * u, scan[1] * u], scan_step.clone().map(|(s, unit)| (s / u as f64, unit)), Self::DETECTORS[Self::choice(v)]), frames: 1, values: Values::counts() },
             _ => Shape::Unknown(DataKind::Image),
         }]
     }
 
-    fn run(&self, job: &Job, _: &mut dyn FnMut(Made, Quality)) -> Result<Made, FilterError> {
+    fn run(&self, job: &Job, emit: &mut dyn FnMut(Made, Quality)) -> Result<Made, FilterError> {
         let Some(In::One(Data::FourD(scan))) = job.inputs.first().and_then(|w| w.first()).map(|w| &w.data) else { return Err(FilterError::Msg("Not wired".into())) };
         if !job.wanted.first().copied().unwrap_or(false) {
             return Ok(vec![None]);
         }
         job.stop.check()?;
         let shape = Self::placed(job.v, scan)?;
+        if let (u @ 2.., Some(shape)) = (Self::upsampling(job.v), &shape) {
+            return self.run_upsampled(job, scan, shape, u, emit);
+        }
         let (held, mask, full_size) = data_of(scan, job.pass);
         let all = held.det[0] * held.det[1];
         let det = match &shape {
@@ -276,10 +374,18 @@ impl BoxDef for VirtualDetector {
             (_, Some(DetShape::Ring { r0, r1, .. })) => Some(ring_text(r0, r1, None)),
             _ => None,
         };
-        match text {
+        let s = match text {
             Some(t) => format!("{name} {t}"),
             None => name.to_string(),
+        };
+        match Self::upsampling(v) {
+            u @ 2.. => format!("{s}, Upsample {u}"),
+            _ => s,
         }
+    }
+    /// Upsampled, in the background: the parallax alignment it needs takes seconds.
+    fn runs(&self, v: &Params) -> Runs {
+        if Self::upsampling(v) > 1 { Runs::Background } else { Runs::WithRequest }
     }
     fn follows(&self) -> Option<usize> {
         Some(0)

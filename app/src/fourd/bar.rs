@@ -64,6 +64,19 @@ impl FourDUi {
             }
         });
         let live = env.layers.view_detector().is_some_and(|d| d.1 == id);
+        // Upsample, for a detector inside the bright disc added as an image.
+        let mut up = None;
+        if !live && VirtualDetector::can_upsample(&params) {
+            let now = params.get(VirtualDetector::UPSAMPLE).map_or(0, |v| v.choice());
+            ui.horizontal(|ui| {
+                ui.label("Upsample").on_hover_text("A grid finer than the scan, from the parallax shifts");
+                for (i, name) in VirtualDetector::UPSAMPLE_CHOICES.iter().enumerate() {
+                    if ui.selectable_label(now == i, *name).clicked() && now != i {
+                        up = Some(i);
+                    }
+                }
+            });
+        }
         if live {
             ui.add_space(4.0);
             let b = ui.button("Add as image").on_hover_text("This detector's image as a row of the Filters list");
@@ -74,7 +87,11 @@ impl FourDUi {
                 self.tell(Event::AddDetector);
             }
         }
-        if let Some(i) = set {
+        if let Some(i) = up {
+            VirtualDetector::set_upsample(&mut params, i);
+            self.tell(Event::SetBox(file, id.0, params));
+            self.tell(Event::PaneChanged { dragging: false, released: true });
+        } else if let Some(i) = set {
             VirtualDetector::set_choice(&mut params, i);
             self.tool = None;
             self.poly = None;

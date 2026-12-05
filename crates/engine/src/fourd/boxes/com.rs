@@ -4,16 +4,22 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use super::detector::{VirtualDetector, data_of, step_of};
+use super::detector::{VirtualDetector, data_of, step_of, upper_first};
+use super::upsample::{self, Up};
 use super::{optics, reporting};
 use crate::fourd::shapes::DetShape;
-use crate::fourd::{Detector, bright_disc, com};
-use crate::graph::{BoxDef, Data, DataKind, Feed, Image, In, InputDef, Job, Made, OutputDef, Part, Shape, Values};
+use crate::fourd::{Detector, Held, bright_disc, com};
+use crate::graph::{BoxDef, Data, DataKind, Feed, Image, In, InputDef, Job, Made, OutputDef, Part, Pass, Runs, Scan, Shape, Values};
 use crate::filters::{FilterError, ImageInfo, Kind, ParamDef, Params, Quality, Shading, Unit, Value};
 use crate::ResultId;
 
 /// A scan's centre of mass (or DPC, by quadrants) over an area of the patterns, at each scan
 /// position: X and Y turned into the scan's axes, their size, and their integral.
+///
+/// Upsample (2 or 4) gives them on a grid that many times finer than the scan: each bright-disc
+/// pixel's image is moved back by its parallax shift before the weighted sums are made (see
+/// `upsample`). It then runs in the background. ADF and HAADF lie outside the disc, where there
+/// are no shifts: Upsample does nothing for them.
 pub struct CentreOfMass {
     quadrants: bool,
 }
@@ -25,6 +31,7 @@ impl CentreOfMass {
     pub const SHAPE: usize = VirtualDetector::SHAPE;
     pub const TURN: usize = 2;
     pub const MIRROR: usize = 3;
+    pub const UPSAMPLE: usize = 4;
     /// What the Area setting offers, in the places of the Virtual detector's list.
     pub const AREAS: &'static [&'static str] = &["Whole pattern", "BF", "ABF", "ADF", "HAADF", "Disc", "Ring", "Rectangle", "Polygon"];
     /// The keys of its outputs, in order.
@@ -57,6 +64,121 @@ impl CentreOfMass {
 
     fn info(scan: [usize; 2], step: Option<(f64, String)>, name: &str) -> ImageInfo {
         VirtualDetector::info(scan, step, name)
+    }
+
+    /// The upsampling the settings give: 1 for ADF and HAADF, which lie outside the bright disc.
+    pub fn upsampling(v: &Params) -> usize {
+        if matches!(VirtualDetector::choice(v), 3 | 4) { 1 } else { upsample::factor(v, Self::UPSAMPLE) }
+    }
+
+    /// The area on patterns `held` (with `mask` left out), and the point the quadrants meet at.
+    fn area_on(&self, shape: &Option<DetShape>, held: &Held, mask: Option<&[bool]>) -> (Detector, [f64; 2]) {
+        let area = match shape {
+            Some(s) => s.pixels(held.det, held.bin, mask),
+            None => Detector { pixels: (0..(held.det[0] * held.det[1]) as u32).map(|p| (p, 1.0)).collect() }.without(mask),
+        };
+        // The quadrants meet at the area's centre if it is a ring, else at the bright disc's.
+        let b = held.bin as f64;
+        let centre = match shape {
+            Some(DetShape::Ring { c, .. }) => [c[0] / b, c[1] / b],
+            _ => bright_disc(&crate::fourd::mask::mean_without(&held.mean, held.det, mask), held.det).map_or([held.det[1] as f64 / 2.0, held.det[0] as f64 / 2.0], |(c, _)| c),
+        };
+        (area, centre)
+    }
+
+    /// The turn: as typed, else the one the 4D boxes share for the scan (see `optics`), else the
+    /// least curl of the field (`x`, `y`, on a grid `size`).
+    fn turn_for(job: &Job, scan: &Scan, full: bool, x: &[f32], y: &[f32], size: [usize; 2]) -> Result<(f64, bool), FilterError> {
+        let (deg, mirror) = Self::turn(job.v);
+        if !deg.is_nan() {
+            return Ok((deg, mirror));
+        }
+        match reporting(job.progress, job.note, || optics::found(scan, full, false, job.stop)) {
+            Ok((f, _)) => Ok(f.turn()),
+            Err(_) if job.stop.stale() => Err(FilterError::Cancelled),
+            Err(_) => Ok(com::best_turn(x, y, size)),
+        }
+    }
+
+    /// The four outputs from a field (`x`, `y` on a grid `size`, `u` times finer than the scan),
+    /// turned by `turn`: X, Y, their size, and their integral (on the finer grid, in the scan's
+    /// pixels, so that it reads as the plain one); each made `grow` times bigger after.
+    #[allow(clippy::too_many_arguments)]
+    fn outputs_of(&self, job: &Job, scan: &Scan, x: &[f32], y: &[f32], size: [usize; 2], u: usize, turn: (f64, bool), grow: usize) -> Made {
+        let (x, y) = com::turned(x, y, turn.0, turn.1);
+        let names = self.names();
+        let step = step_of(scan).map(|(s, unit)| (s / (u * grow) as f64, unit));
+        let big = [size[0] * grow, size[1] * grow];
+        let image = |o: usize, data: Vec<f32>| {
+            let info = Self::info(big, step.clone(), names[o]);
+            let (w, h) = (info.w, info.h);
+            Some(Data::Image(Image { data: upsample::enlarged(&data, size, grow).into(), w, h, frames: 1, part: Part::whole(w, h, 1), info: Arc::new(info), values: self.values(o) }))
+        };
+        let want = |o: usize| job.wanted.get(o).copied().unwrap_or(false);
+        let sz = want(2).then(|| x.iter().zip(&y).map(|(a, b)| a.hypot(*b)).collect::<Vec<f32>>());
+        let integrated = want(3).then(|| {
+            let k = 1.0 / u as f32;
+            com::integrate(&x, &y, size).into_iter().map(|v| v * k).collect::<Vec<f32>>()
+        });
+        vec![want(0).then(|| image(0, x.clone())).flatten(), want(1).then(|| image(1, y.clone())).flatten(), sz.and_then(|d| image(2, d)), integrated.and_then(|d| image(3, d))]
+    }
+
+    /// The outputs upsampled `u` times: from the binned patterns first, handed over, then from the
+    /// full-size ones. The note says how much of the area's counts were outside the bright disc,
+    /// or why nothing was upsampled.
+    fn run_upsampled(&self, job: &Job, scan: &Scan, shape: &Option<DetShape>, u: usize, emit: &mut dyn FnMut(Made, Quality)) -> Result<Made, FilterError> {
+        let failed = |e: String| if job.stop.stale() { FilterError::Cancelled } else { FilterError::Msg(e) };
+        let passes: &[bool] = if upsample::two_passes(scan) { &[false, true] } else { &[true] };
+        let mut made = Vec::new();
+        for (i, &full) in passes.iter().enumerate() {
+            job.stop.check()?;
+            let (held, mask, _) = data_of(scan, if full { Pass::Full } else { Pass::Quick });
+            let (area, centre) = self.area_on(shape, held, mask);
+            let (w, b) = (held.det[1], held.bin as f64);
+            let side = |v: f64| if v > 0.0 { 1.0 } else if v < 0.0 { -1.0 } else { 0.0 };
+            let fx = |p: usize| if self.quadrants { side((p % w) as f64 + 0.5 - centre[0]) } else { ((p % w) as f64 + 0.5) * b };
+            let fy = |p: usize| if self.quadrants { side((p / w) as f64 + 0.5 - centre[1]) } else { ((p / w) as f64 + 0.5) * b };
+            let up = reporting(job.progress, job.note, || upsample::upsampled(scan, full, &area, Some((&fx, &fy)), u, job.stop)).map_err(failed)?;
+            job.stop.check()?;
+            let (outs, note) = match up {
+                Up::Done(up, outside) => {
+                    let [mut x, mut y] = up.com.expect("asked with moments");
+                    centred(&mut x);
+                    centred(&mut y);
+                    let turn = Self::turn_for(job, scan, full, &x, &y, up.size)?;
+                    if let Some(s) = job.slow {
+                        s.lock().unwrap().values = vec![(Self::TURN, turn.0), (Self::MIRROR, turn.1 as u8 as f64)];
+                    }
+                    (self.outputs_of(job, scan, &x, &y, up.size, u, turn, 1), upsample::outside_note(outside).unwrap_or_default())
+                }
+                Up::Not(why) => {
+                    let f = if self.quadrants { com::dpc_while(held, &area, centre, job.stop) } else { com::com_while(held, &area, job.stop) }.map_err(failed)?;
+                    let turn = Self::turn_for(job, scan, full, &f.x, &f.y, held.scan)?;
+                    if let Some(s) = job.slow {
+                        s.lock().unwrap().values = vec![(Self::TURN, turn.0), (Self::MIRROR, turn.1 as u8 as f64)];
+                    }
+                    (self.outputs_of(job, scan, &f.x, &f.y, held.scan, 1, turn, u), why)
+                }
+            };
+            if let Some(s) = job.slow {
+                s.lock().unwrap().text = upper_first(&note);
+            }
+            job.progress.store(1000, Ordering::Relaxed);
+            made = outs;
+            if i + 1 < passes.len() {
+                emit(made.clone(), Quality::Interim);
+            }
+        }
+        Ok(made)
+    }
+}
+
+/// A field less its mean, where it is known; 0 where it is not (no counts fell there).
+fn centred(v: &mut [f32]) {
+    let good: Vec<f64> = v.iter().filter(|a| a.is_finite()).map(|a| *a as f64).collect();
+    let m = (good.iter().sum::<f64>() / good.len().max(1) as f64) as f32;
+    for a in v.iter_mut() {
+        *a = if a.is_finite() { *a - m } else { 0.0 };
     }
 }
 
@@ -100,19 +222,21 @@ impl BoxDef for CentreOfMass {
             ParamDef { label: "Shape", kind: Kind::Points, default: Value::Weights(Vec::new()), show_if: None },
             ParamDef { label: "Turn", kind: Kind::Auto { min: 0.0, max: 360.0, log: false, int: false, unit: Unit::None }, default: Value::Num(f64::NAN), show_if: None },
             ParamDef { label: "Mirror", kind: Kind::Flags(&["Mirror"]), default: Value::Choice(0), show_if: None },
+            ParamDef { label: "Upsample", kind: Kind::Choice(upsample::CHOICES), default: Value::Choice(0), show_if: None },
         ]
     }
-    fn shapes(&self, _: &Params, inputs: &[Vec<Feed>]) -> Vec<Shape> {
+    fn shapes(&self, v: &Params, inputs: &[Vec<Feed>]) -> Vec<Shape> {
         let names = self.names();
+        let u = Self::upsampling(v);
         (0..4)
             .map(|o| match inputs.first().and_then(|w| w.first()).map(|f| &f.shape) {
-                Some(Shape::FourD { scan, scan_step, .. }) => Shape::Image { info: Self::info(*scan, scan_step.clone(), names[o]), frames: 1, values: self.values(o) },
+                Some(Shape::FourD { scan, scan_step, .. }) => Shape::Image { info: Self::info([scan[0] * u, scan[1] * u], scan_step.clone().map(|(s, unit)| (s / u as f64, unit)), names[o]), frames: 1, values: self.values(o) },
                 _ => Shape::Unknown(DataKind::Image),
             })
             .collect()
     }
 
-    fn run(&self, job: &Job, _: &mut dyn FnMut(Made, Quality)) -> Result<Made, FilterError> {
+    fn run(&self, job: &Job, emit: &mut dyn FnMut(Made, Quality)) -> Result<Made, FilterError> {
         let Some(In::One(Data::FourD(scan))) = job.inputs.first().and_then(|w| w.first()).map(|w| &w.data) else { return Err(FilterError::Msg("Not wired".into())) };
         if !job.wanted.iter().any(|w| *w) {
             return Ok(vec![None; 4]);
@@ -120,17 +244,11 @@ impl BoxDef for CentreOfMass {
         job.stop.check()?;
         let failed = |e: String| if job.stop.stale() { FilterError::Cancelled } else { FilterError::Msg(e) };
         let shape = VirtualDetector::placed(job.v, scan)?;
+        if let u @ 2.. = Self::upsampling(job.v) {
+            return self.run_upsampled(job, scan, &shape, u, emit);
+        }
         let (held, mask, full) = data_of(scan, job.pass);
-        let area = match &shape {
-            Some(s) => s.pixels(held.det, held.bin, mask),
-            None => Detector { pixels: (0..(held.det[0] * held.det[1]) as u32).map(|p| (p, 1.0)).collect() }.without(mask),
-        };
-        // The quadrants meet at the area's centre if it is a ring, else at the bright disc's.
-        let b = held.bin as f64;
-        let centre = match &shape {
-            Some(DetShape::Ring { c, .. }) => [c[0] / b, c[1] / b],
-            _ => bright_disc(&crate::fourd::mask::mean_without(&held.mean, held.det, mask), held.det).map_or([held.det[1] as f64 / 2.0, held.det[0] as f64 / 2.0], |(c, _)| c),
-        };
+        let (area, centre) = self.area_on(&shape, held, mask);
         let centre_bits = if self.quadrants { [centre[0].to_bits(), centre[1].to_bits()] } else { [0, 0] };
         let last = job.kept.get::<Last>();
         let field = match last.as_ref().and_then(|l| l.0.iter().find(|k| k.held == held.id() && k.area == area && k.centre == centre_bits)) {
@@ -187,7 +305,14 @@ impl BoxDef for CentreOfMass {
                 s += ", Mirror";
             }
         }
+        if let u @ 2.. = Self::upsampling(v) {
+            s += &format!(", Upsample {u}");
+        }
         s
+    }
+    /// Upsampled, in the background: the parallax alignment it needs takes seconds.
+    fn runs(&self, v: &Params) -> Runs {
+        if Self::upsampling(v) > 1 { Runs::Background } else { Runs::WithRequest }
     }
     fn follows(&self) -> Option<usize> {
         Some(0)

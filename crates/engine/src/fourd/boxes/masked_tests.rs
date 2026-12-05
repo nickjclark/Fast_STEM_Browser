@@ -59,7 +59,9 @@ fn same(id: &str, a: &[Vec<f32>], b: &[Vec<f32>]) {
 #[test]
 fn a_huge_pixel_left_out_changes_nothing_any_step_makes() {
     let path = tiny_file("masked");
-    let scan = read_scan(&path);
+    let mut scan = read_scan(&path);
+    // A convergence angle and scan step, for Parallax's Corrected.
+    scan.microscope = Arc::new(crate::fourd::Microscope { volts: Some(80e3), semi_angle: Some(0.02), step_m: Some(1e-10), defocus_m: None });
     let p = 3 * 16 + 2;
     assert!(scan.left_out.as_ref().unwrap()[p]);
     let (a, b) = (with_hot(&scan, p, 7.0), with_hot(&scan, p, 1e7));
@@ -67,10 +69,18 @@ fn a_huge_pixel_left_out_changes_nothing_any_step_makes() {
         ("virtual_detector", Box::new(|_: &mut Params| {})),
         ("virtual_detector", Box::new(|v: &mut Params| v[0] = Value::Choice(1))),
         ("virtual_detector", Box::new(|v: &mut Params| v[0] = Value::Choice(3))),
+        ("virtual_detector", Box::new(|v: &mut Params| {
+            v[0] = Value::Choice(1);
+            v[2] = Value::Choice(1);
+        })),
         ("mean_pattern", Box::new(|_: &mut Params| {})),
         ("mean_pattern", Box::new(|v: &mut Params| v[0] = Value::Weights(vec![1.0, 1.0, 5.0, 4.0]))),
         ("centre_of_mass", Box::new(|_: &mut Params| {})),
         ("centre_of_mass", Box::new(|v: &mut Params| v[0] = Value::Choice(1))),
+        ("centre_of_mass", Box::new(|v: &mut Params| {
+            v[0] = Value::Choice(1);
+            v[4] = Value::Choice(1);
+        })),
         ("dpc", Box::new(|_: &mut Params| {})),
         ("fourd_pca", Box::new(|v: &mut Params| v[0] = Value::Num(3.0))),
         ("fourd_pca", Box::new(|v: &mut Params| {

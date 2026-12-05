@@ -1,12 +1,17 @@
 //! The Parallax box: tilt-corrected bright field, the bright disc's pixels' images moved back by
 //! the shifts the defocus gives them and added, on a grid finer than the scan. The shifts are
 //! fitted (Standard or Sharpest), and given as the optics SSB uses: defocus, astigmatism, turn and
-//! mirroring, each of which can be typed in place of the fitted one.
+//! mirroring, each of which can be typed in place of the fitted one. Its second output is the
+//! image made phase-like by those optics (py4DSTEM's `aberration_correct`, `parallax::corrected`).
+//!
+//! Where the standard method's shifts don't fit (a thick crystal) or are too small (near focus),
+//! and nothing is typed in, the image is not upsampled: the scan's own grid, enlarged, and the
+//! note says so.
 
 use std::sync::Arc;
 
 use super::detector::{VirtualDetector, data_of, step_of};
-use super::{optics, reporting};
+use super::{optics, reporting, upsample};
 use crate::fourd::bright_disc;
 use crate::fourd::parallax::{self, Aligned, Method};
 use crate::fourd::ssb::Optics;
@@ -20,6 +25,7 @@ pub struct Parallax;
 impl Parallax {
     pub const SCAN: &'static str = "scan";
     pub const IMAGE: &'static str = "image";
+    pub const CORRECTED: &'static str = "corrected";
     /// The places of its settings.
     pub const UPSAMPLE: usize = 0;
     pub const METHOD: usize = 1;
@@ -99,7 +105,7 @@ impl Parallax {
     fn note(o: Option<&Optics>, first: &First) -> String {
         let a = &first.aligned;
         let warn = match &first.shared {
-            Some(f) if !f.fits && f.spread <= parallax::SCATTERED => "; shifts too small to give the turn: turn from the centre of mass, defocus from SSB's guess".to_string(),
+            Some(f) if !f.fits && f.close() => "; shifts too small to give the turn: turn from the centre of mass, defocus from SSB's guess".to_string(),
             Some(f) if !f.fits => format!("; shifts don't fit ({:.0} px): turn from the centre of mass, defocus from SSB's guess", f.spread),
             None if a.method == Method::Standard => {
                 let (spread, fits) = a.fits();
@@ -179,18 +185,37 @@ impl Parallax {
         Ok(Arc::new(First { held: held.id(), mask: mask.map(|m| m.to_vec()), method, settings, aligned: Arc::new(aligned), shared: None }))
     }
 
+    /// Whether the shifts used can be trusted to place the images on a finer grid: any typed in, or
+    /// the sharpest method's, or the standard method's where they fit.
+    fn trusted(v: &Params, first: &First) -> bool {
+        let typed = [Self::DEFOCUS, Self::A1, Self::A1_ANGLE, Self::TURN].into_iter().any(|i| Self::typed(v, i).is_some());
+        typed || first.aligned.method != Method::Standard || first.shared.as_ref().map_or_else(|| first.aligned.fits().1, |f| f.fits)
+    }
+
     fn made(&self, job: &Job, scan: &Scan, first: &First, u: usize) -> Result<Made, FilterError> {
         let a = &first.aligned;
         let (m, optics, told) = Self::chosen(job.v, first, scan)?;
         let info = Arc::new(Self::info(a.scan, step_of(scan), u));
         let (w, h) = (info.w, info.h);
-        let data = a.render_by(m, u);
+        // Shifts that don't fit are not used to place the images on a finer grid.
+        let up = Self::trusted(job.v, first);
+        let (data, grid) = if up || u == 1 { (a.render_by(m, u), u) } else { (upsample::enlarged(&a.render_by(m, 1), a.scan, u), 1) };
+        let want = |o: usize| job.wanted.get(o).copied().unwrap_or(false);
+        let corrected = match (want(1), &optics) {
+            (false, _) => None,
+            (true, Some(o)) => Some(if grid == u { parallax::corrected(&data, [h, w], u, o) } else {
+                let plain = a.render_by(m, 1);
+                upsample::enlarged(&parallax::corrected(&plain, a.scan, 1, o), a.scan, u)
+            }),
+            (true, None) => return Err(FilterError::Msg("Corrected needs the convergence angle and scan step".into())),
+        };
         if let Some(s) = job.slow {
             let mut s = s.lock().unwrap();
-            s.text = Self::note(optics.as_ref(), first);
+            s.text = Self::note(optics.as_ref(), first) + if up || u == 1 { "" } else { "; not upsampled" };
             s.values = told;
         }
-        Ok(vec![Some(Data::Image(Image { data: data.into(), w, h, frames: 1, part: Part::whole(w, h, 1), info, values: Values::counts() }))])
+        let image = |d: Vec<f32>| Some(Data::Image(Image { data: d.into(), w, h, frames: 1, part: Part::whole(w, h, 1), info: info.clone(), values: Values::counts() }));
+        Ok(vec![want(0).then(|| image(data)).flatten(), corrected.and_then(image)])
     }
 }
 
@@ -208,7 +233,10 @@ impl BoxDef for Parallax {
         vec![InputDef { key: Self::SCAN, name: "4D scan", kind: DataKind::FourD, optional: false, many: false, per_wire: Vec::new() }]
     }
     fn outputs(&self, _: &Params, _: &[Vec<Feed>]) -> Vec<OutputDef> {
-        vec![OutputDef { key: Self::IMAGE.to_string(), name: "Image".to_string(), kind: DataKind::Image }]
+        vec![
+            OutputDef { key: Self::IMAGE.to_string(), name: "Image".to_string(), kind: DataKind::Image },
+            OutputDef { key: Self::CORRECTED.to_string(), name: "Corrected".to_string(), kind: DataKind::Image },
+        ]
     }
     fn params(&self, _: &[Vec<Feed>]) -> Vec<ParamDef> {
         let auto = |min: f64, max: f64, unit: &'static str| Kind::Auto { min, max, log: false, int: false, unit: Unit::Text(unit) };
@@ -224,16 +252,17 @@ impl BoxDef for Parallax {
         ]
     }
     fn shapes(&self, v: &Params, inputs: &[Vec<Feed>]) -> Vec<Shape> {
-        vec![match inputs.first().and_then(|w| w.first()).map(|f| &f.shape) {
+        let one = match inputs.first().and_then(|w| w.first()).map(|f| &f.shape) {
             Some(Shape::FourD { scan, scan_step, .. }) => Shape::Image { info: Self::info(*scan, scan_step.clone(), Self::upsample(v)), frames: 1, values: Values::counts() },
             _ => Shape::Unknown(DataKind::Image),
-        }]
+        };
+        vec![one.clone(), one]
     }
 
     fn run(&self, job: &Job, emit: &mut dyn FnMut(Made, Quality)) -> Result<Made, FilterError> {
         let Some(In::One(Data::FourD(scan))) = job.inputs.first().and_then(|w| w.first()).map(|w| &w.data) else { return Err(FilterError::Msg("Not wired".into())) };
-        if !job.wanted.first().copied().unwrap_or(false) {
-            return Ok(vec![None]);
+        if !job.wanted.iter().any(|w| *w) {
+            return Ok(vec![None, None]);
         }
         job.stop.check()?;
         let u = Self::upsample(job.v);
@@ -291,7 +320,9 @@ mod tests {
 
     use super::*;
     use crate::fourd::boxes::made_up::{read_scan, tiny_file};
+    use crate::fourd::boxes::com::CentreOfMass;
     use crate::fourd::parallax::tests::made_up;
+
     use crate::graph::{Boxes, Slot, Wired};
     use crate::filters::{NoChannels, SlowReport, Stop};
 
@@ -374,11 +405,98 @@ mod tests {
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
+    /// Runs `def` on `scan` with settings `v`, all its outputs wanted; its outputs and note.
+    fn run_box(def: &dyn BoxDef, scan: &Scan, v: &Params, outputs: usize) -> (Vec<Option<Image>>, String) {
+        let none = Vec::new();
+        let wired = vec![vec![Wired { data: In::One(Data::FourD(scan.clone())), v: &none }]];
+        let (stop, progress, note) = (Stop::never(), AtomicU32::new(0), Mutex::new(None));
+        let report = Mutex::new(SlowReport::default());
+        let wanted = vec![true; outputs];
+        let made = def.run(&Job { inputs: &wired, v, wanted: &wanted, pass: Pass::Full, frame: 0, stop: &stop, progress: &progress, note: &note, slow: Some(&report), channels: &NoChannels, kept: &Slot::default(), room: &|_| true }, &mut |_, _| {}).unwrap();
+        let images = made.into_iter().map(|d| match d {
+            Some(Data::Image(i)) => Some(i),
+            _ => None,
+        }).collect();
+        let text = report.lock().unwrap().text.clone();
+        (images, text)
+    }
+
+    fn correlation(a: &[f32], b: &[f32]) -> f64 {
+        let mean = |v: &[f32]| v.iter().map(|x| *x as f64).sum::<f64>() / v.len() as f64;
+        let (ma, mb) = (mean(a), mean(b));
+        let (mut ab, mut aa, mut bb) = (0.0, 0.0, 0.0);
+        for (x, y) in a.iter().zip(b) {
+            let (x, y) = (*x as f64 - ma, *y as f64 - mb);
+            ab += x * y;
+            aa += x * x;
+            bb += y * y;
+        }
+        ab / (aa * bb).sqrt()
+    }
+
+    #[test]
+    fn detectors_and_the_centre_of_mass_upsample_by_the_shared_shifts_and_say_when_they_cannot() {
+        let path = tiny_file("parallax_up");
+        let one = read_scan(&path);
+        let mic = crate::fourd::Microscope { volts: Some(80e3), semi_angle: Some(0.02), step_m: Some(1e-10), defocus_m: None };
+        let on = |per_px: f64| Scan { held: Arc::new(made_up(per_px, 30.0, &[])), full: None, left_out: None, left_out_full: None, microscope: Arc::new(mic.clone()), ..one.clone() };
+        let scan = on(0.5);
+        // Parallax's image, upsampled twice, and its Corrected beside it.
+        let mut v: Params = Parallax.params(&[]).into_iter().map(|d| d.default).collect();
+        v[Parallax::UPSAMPLE] = Value::Choice(1);
+        let (outs, _) = run_box(&Parallax, &scan, &v, 2);
+        let (image, corrected) = (outs[0].clone().unwrap(), outs[1].clone().unwrap());
+        assert_eq!((image.w, corrected.w, corrected.h), (96, 96, 96));
+        let held = &scan.held;
+        let (c, r) = bright_disc(&held.mean, held.det).unwrap();
+        let a = parallax::align_with(held, c, r, None, Method::Standard, &optics::standard(&scan, optics::SMOOTH_PM), None, &Stop::never()).unwrap();
+        let o = a.optics(&optics::base(&scan).unwrap());
+        let want = parallax::corrected(&image.data, [96, 96], 2, &o);
+        assert!(corrected.data.iter().zip(&want).all(|(x, y)| (x - y).abs() <= 1e-4 * y.abs().max(1.0)));
+        // A BF detector upsampled twice: the bright disc's pixels moved back by the same shifts,
+        // so near Parallax's image (which leaves out the disc's edge), and finer than the plain one.
+        let mut v: Params = VirtualDetector.params(&[]).into_iter().map(|d| d.default).collect();
+        v[VirtualDetector::DETECTOR] = Value::Choice(1);
+        VirtualDetector::set_upsample(&mut v, 1);
+        let (outs, text) = run_box(&VirtualDetector, &scan, &v, 1);
+        let bf = outs[0].clone().unwrap();
+        assert_eq!((bf.w, bf.h, text.as_str()), (96, 96, ""));
+        let plain = upsample::enlarged(&a.plain(), a.scan, 2);
+        let (up, flat) = (correlation(&bf.data, &image.data), correlation(&plain, &image.data));
+        assert!(up > 0.99 && up > flat + 0.02, "upsampled {up}, plain {flat}");
+        // The centre of mass upsampled: its four outputs on the finer grid.
+        let mut v: Params = CentreOfMass::centre().params(&[]).into_iter().map(|d| d.default).collect();
+        v[CentreOfMass::AREA] = Value::Choice(1);
+        v[CentreOfMass::UPSAMPLE] = Value::Choice(1);
+        let (outs, text) = run_box(&CentreOfMass::centre(), &scan, &v, 4);
+        assert_eq!(text, "");
+        for o in &outs {
+            let o = o.as_ref().unwrap();
+            assert!(o.w == 96 && o.h == 96 && o.data.iter().all(|x| x.is_finite()));
+        }
+        // Near focus there are no shifts to place the images by: the scan's own grid, enlarged, and
+        // the note says so.
+        let flat = on(0.0);
+        let mut v: Params = VirtualDetector.params(&[]).into_iter().map(|d| d.default).collect();
+        v[VirtualDetector::DETECTOR] = Value::Choice(1);
+        VirtualDetector::set_upsample(&mut v, 1);
+        let (outs, text) = run_box(&VirtualDetector, &flat, &v, 1);
+        let bf = outs[0].clone().unwrap();
+        assert_eq!(bf.w, 96);
+        assert!((0..48).all(|y| (0..48).all(|x| bf.data[2 * y * 96 + 2 * x] == bf.data[(2 * y + 1) * 96 + 2 * x + 1])));
+        assert!(text.starts_with("Not upsampled"), "{text}");
+        let mut v: Params = Parallax.params(&[]).into_iter().map(|d| d.default).collect();
+        v[Parallax::UPSAMPLE] = Value::Choice(1);
+        let (_, text) = run_box(&Parallax, &flat, &v, 2);
+        assert!(text.ends_with("; not upsampled"), "{text}");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
     #[test]
     fn its_names_outputs_and_settings() {
         let b = Boxes::builtin().get("parallax").expect("registered");
         assert_eq!((b.name(), b.group(), b.follows(), b.main_input(), b.runs(&Vec::new())), ("Parallax", "4D", Some(0), None, Runs::Background));
-        assert_eq!(b.outputs(&Vec::new(), &[])[0].name, "Image");
+        assert_eq!(b.outputs(&Vec::new(), &[]).into_iter().map(|o| o.name).collect::<Vec<_>>(), ["Image", "Corrected"]);
         assert_eq!(b.params(&[]).iter().map(|d| d.label).collect::<Vec<_>>(), ["Upsample", "Method", "Smoothing", "Defocus", "A1", "A1 angle", "Turn", "Mirror"]);
         let v: Params = b.params(&[]).into_iter().map(|d| d.default).collect();
         assert_eq!(b.summary(&v, &[]), "Upsample 2");

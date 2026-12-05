@@ -440,7 +440,7 @@ impl App {
         let beside = beside.filter(|_| in_main);
         let held = held
             || beside.is_some_and(|b| match b {
-                SideView::FourD => self.fourd_scan_input(ui, resp, rect, &v.view),
+                SideView::FourD => self.fourd_scan_input(ui, resp, rect, &v.view, v.at.w),
                 SideView::Spectrum => self.spectrum_scan_input(ui, resp, rect, &v.view),
             });
         let scan = beside.is_some();

@@ -11,6 +11,7 @@ mod prepare;
 mod profile;
 mod reduce;
 mod ssb;
+mod upsample;
 
 pub use com::{CentreOfMass, Integrate};
 pub use detector::VirtualDetector;

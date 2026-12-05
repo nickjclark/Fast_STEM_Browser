@@ -80,9 +80,10 @@ impl App {
 
     /// On the scan image (`rect`, pan and zoom `view`): a click picks a position, a drag a
     /// rectangle of them. True while a drag is picking.
-    pub(crate) fn fourd_scan_input(&mut self, ui: &egui::Ui, resp: &egui::Response, rect: Rect, view: &PanZoom) -> bool {
+    pub(crate) fn fourd_scan_input(&mut self, ui: &egui::Ui, resp: &egui::Response, rect: Rect, view: &PanZoom, img_w: usize) -> bool {
         let env = around!(self);
-        self.fourd.scan_input(&env, ui, resp, rect, view)
+        let view = self.fourd.on_scan(&env, view, img_w);
+        self.fourd.scan_input(&env, ui, resp, rect, &view)
     }
 
     /// The scan positions picked, outlined on the scan image in `rect` (pan and zoom `pz`).

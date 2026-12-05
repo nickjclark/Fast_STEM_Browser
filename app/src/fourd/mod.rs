@@ -143,6 +143,8 @@ pub(crate) struct FourDUi {
     comp_pat: Option<((u64, usize, u64), egui::TextureHandle)>,
     /// What the view asked of the window in the call in hand.
     events: Vec<Event>,
+    /// Image pixels a scan position on the scan image: more than 1 for an image upsampled.
+    scan_scale: f32,
 }
 
 impl FourDUi {

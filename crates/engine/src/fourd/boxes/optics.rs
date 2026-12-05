@@ -49,6 +49,12 @@ pub struct Found {
 }
 
 impl Found {
+    /// Whether the shifts are close to the fit, so that it does not fit for their being too small
+    /// (near focus).
+    pub fn close(&self) -> bool {
+        parallax::close(self.spread, self.m, self.radius)
+    }
+
     /// The shared optics in SSB's terms, `base` giving the wavelength, convergence semi-angle and
     /// scan step, and the aberrations when the fit does not fit (SSB's guess, or none). Three-fold
     /// astigmatism and spherical aberration are `base`'s.

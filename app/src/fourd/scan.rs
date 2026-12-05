@@ -60,12 +60,29 @@ impl FourDUi {
         false
     }
 
+    /// The scan image's pan and zoom in scan positions, for an image `img_w` pixels across: one
+    /// upsampled has several pixels a position. Kept for drawing the picks.
+    pub(super) fn on_scan(&mut self, env: &Around, view: &PanZoom, img_w: usize) -> PanZoom {
+        let k = match FourDUi::scan_dims(env) {
+            Some(s) if s[1] > 0 && img_w > s[1] && img_w % s[1] == 0 => (img_w / s[1]) as f32,
+            _ => 1.0,
+        };
+        self.scan_scale = k;
+        scaled(view, k)
+    }
+
     /// The scan positions picked, outlined on the scan image in `rect` (pan and zoom `pz`).
     pub(super) fn scan_draw(&self, ui: &egui::Ui, rect: Rect, pz: &PanZoom) {
         let Some([y0, x0, y1, x1]) = self.pick else { return };
+        let pz = &scaled(pz, self.scan_scale);
         let r = Rect::from_min_max(pz.to_screen(rect, Vec2::new(x0 as f32, y0 as f32)), pz.to_screen(rect, Vec2::new(x1 as f32, y1 as f32)));
         outline(&ui.painter_at(rect), r);
     }
+}
+
+/// Pan and zoom `view` of an image `k` pixels a scan position, in scan positions.
+fn scaled(view: &PanZoom, k: f32) -> PanZoom {
+    if k > 1.0 { PanZoom { zoom: view.zoom * k, center: view.center / k, fit: view.fit } } else { *view }
 }
 
 /// The rectangle of scan positions between image points `a` and `b` (both included) on a scan of

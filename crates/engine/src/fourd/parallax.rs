@@ -65,6 +65,24 @@ pub const SCATTERED: f64 = 3.0;
 /// focus the shifts are too small to say which way they point.
 pub const SURE: f64 = 4.0;
 
+/// The standard method's shifts must be within this fraction of the fitted shift at the disc's
+/// edge for the fit to be used: on a scan too coarse for the lattice the cross-correlations lock
+/// onto the wrong lattice site, and the shifts can fit a wrong matrix about as well as they are
+/// large (abTEM simulations at 1.2 A steps: 1.1 and 1.5 times; thin WS2 0.1 to 0.5).
+pub const CLOSE: f64 = 0.75;
+
+/// The shift (scan pixels) shift matrix `m` gives at the edge of a disc of `radius` pattern
+/// pixels, on average over the edge.
+pub fn edge_shift(m: [[f64; 2]; 2], radius: f64) -> f64 {
+    (0.5 * (m[0][0] * m[0][0] + m[0][1] * m[0][1] + m[1][0] * m[1][0] + m[1][1] * m[1][1])).sqrt() * radius
+}
+
+/// Whether shifts `spread` pixels from a fit `m` (on a disc of `radius`) are close enough to it,
+/// so that a fit failing is for its shifts being too small.
+pub fn close(spread: f64, m: [[f64; 2]; 2], radius: f64) -> bool {
+    spread <= SCATTERED && spread <= CLOSE * edge_shift(m, radius)
+}
+
 /// How the shift matrix is found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Method {
@@ -103,14 +121,8 @@ impl Default for Standard {
 /// The groups' images and the shifts fitted to them: what a new upsampling needs.
 pub struct Aligned {
     pub scan: [usize; 2],
-    /// Each group's image over the scan, as its value over its mean, less 1; one after another.
-    images: Vec<f32>,
-    /// Each group's place on the pattern, from the disc's centre (x, y), in the held pixels.
-    at: Vec<[f64; 2]>,
-    /// Each group's weight: its mean counts (0 for a group with none).
-    weight: Vec<f64>,
-    /// The bright field's mean counts, all groups together.
-    level: f64,
+    /// The disc's groups of pixels and their images.
+    stack: Stack,
     /// The disc's radius and the side of a group, in the held pixels.
     pub radius: f64,
     pub group: usize,
@@ -136,12 +148,12 @@ pub struct Round {
 
 impl Aligned {
     pub fn bytes(&self) -> u64 {
-        4 * self.images.len() as u64
+        self.stack.bytes()
     }
 
     /// How many groups of pixels were used.
     pub fn groups(&self) -> usize {
-        self.at.len()
+        self.stack.at.len()
     }
 
     /// The image on a grid `upsample` times finer than the scan (rows x columns, row by row).
@@ -151,24 +163,18 @@ impl Aligned {
 
     /// The image with shift matrix `m` in place of the fitted one.
     pub fn render_by(&self, m: [[f64; 2]; 2], upsample: usize) -> Vec<f32> {
-        let shifts: Vec<[f64; 2]> = self.at.iter().map(|k| apply(m, *k)).collect();
-        self.render_with(&shifts, upsample.max(1))
+        self.stack.upsampled(m, upsample).image
     }
 
     /// The plain bright field: every group's image as it is, added.
     pub fn plain(&self) -> Vec<f32> {
-        self.render_with(&vec![[0.0, 0.0]; self.at.len()], 1)
-    }
-
-    fn render_with(&self, shifts: &[[f64; 2]], u: usize) -> Vec<f32> {
-        let n = self.scan[0] * self.scan[1];
-        let contrast = splat(&self.images, n, self.scan, shifts, &self.weight, u);
-        contrast.into_iter().map(|c| (self.level * (1.0 + c as f64)) as f32).collect()
+        self.stack.upsampled([[0.0; 2]; 2], 1).image
     }
 
     /// How far the standard method's shifts are from the fit (pixels, the larger of its two finest
-    /// levels), and whether they fit: within [`SCATTERED`], and the fitted shift at the disc's
-    /// edge [`SURE`] times its uncertainty. The sharpest method has no shifts to fit: never.
+    /// levels), and whether they fit: within [`SCATTERED`] and [`CLOSE`] of the fitted shift at
+    /// the disc's edge, and that shift [`SURE`] times its uncertainty. The sharpest method has no
+    /// shifts to fit: never.
     pub fn fits(&self) -> (f64, bool) {
         if self.method != Method::Standard || self.rounds.is_empty() {
             return (f64::INFINITY, false);
@@ -176,10 +182,9 @@ impl Aligned {
         let n = self.rounds.len();
         let spread = self.rounds[n.saturating_sub(2)..].iter().map(|r| r.score).fold(0.0, f64::max);
         let subsets = self.rounds[n - 1].groups.max(1) as f64;
-        let m = self.m;
-        let edge = (0.5 * (m[0][0] * m[0][0] + m[0][1] * m[0][1] + m[1][0] * m[1][0] + m[1][1] * m[1][1])).sqrt() * self.radius;
+        let edge = edge_shift(self.m, self.radius);
         // The shifts are found to a fraction of a pixel however well they fit.
-        (spread, spread <= SCATTERED && edge >= SURE * spread.max(0.5) / subsets.sqrt())
+        (spread, close(spread, self.m, self.radius) && edge >= SURE * spread.max(0.5) / subsets.sqrt())
     }
 
     /// The optics the fitted shifts say, in SSB's terms: `base` gives the wavelength, convergence
@@ -250,39 +255,205 @@ pub fn shifts_of(o: &Optics, rad_per_px: f64) -> [[f64; 2]; 2] {
     ]
 }
 
+/// The sign of the bright field's transfer: its spatial frequency q carries the specimen's phase
+/// times `CTF_SIGN` sin chi(wavelength q), chi the probe's aberration phase ([`Optics::chi`]; Ma,
+/// Li, Muller and Zeltmann 2025, "Information in 4D-STEM": -A(q) sin chi for tilt-corrected
+/// bright field, in their sign of chi). Fixed on abTEM simulations (MoS2 and carbon, 0.8 A steps,
+/// 5 and 10 nm either side of focus) with SSB's sign of the defocus, so that atoms come out bright
+/// when the turn is the true one; with the turn half a turn on and the defocus's sign changed
+/// (which give the same shifts) they come out dark, as SSB's phase and the iCoM turn over too.
+const CTF_SIGN: f64 = 1.0;
+
+/// The bright field made phase-like, as py4DSTEM's `Parallax.aberration_correct`: each spatial
+/// frequency's sign set by the sign of the bright field's transfer there (from the defocus and
+/// two-fold astigmatism), so that the bands the defocus turned over are turned back; and the
+/// frequencies past twice the convergence semi-angle, where the bright field holds nothing, left
+/// out. `image` is `size` (rows, columns) on a grid `u` times finer than the scan; `o` gives the
+/// turn and mirroring between the pattern's axes and the scan's, the aberrations, the wavelength,
+/// semi-angle and scan step. The image is mirrored both ways first, so its edges join smoothly.
+/// Returns its contrast (its value over its mean, less 1), corrected.
+pub fn corrected(image: &[f32], size: [usize; 2], u: usize, o: &Optics) -> Vec<f32> {
+    let [h, w] = size;
+    let mean = image.iter().map(|v| *v as f64).sum::<f64>() / image.len().max(1) as f64;
+    if !(mean.abs() > 0.0) || h * w == 0 {
+        return vec![0.0; h * w];
+    }
+    let (h2, w2) = (2 * h, 2 * w);
+    let mut d = vec![Complex::new(0f32, 0.0); h2 * w2];
+    for r in 0..h2 {
+        let rr = if r < h { r } else { h2 - 1 - r };
+        for c in 0..w2 {
+            let cc = if c < w { c } else { w2 - 1 - c };
+            d[r * w2 + c] = Complex::new((image[rr * w + cc] as f64 / mean - 1.0) as f32, 0.0);
+        }
+    }
+    let never = Stop::never();
+    fft::fft2(&mut d, w2, h2, false, &never).expect("never stopped");
+    // A frequency of the grid as an angle, on the pattern's axes: the turn undone, then the axes
+    // swapped back if mirrored (as SSB's).
+    let step = o.step / u.max(1) as f64;
+    let (s, c) = ((-o.turn.0).to_radians().sin(), (-o.turn.0).to_radians().cos());
+    let limit = 2.0 * o.semi_angle;
+    d.par_chunks_mut(w2).enumerate().for_each(|(r, row)| {
+        let ty = o.wavelength * freq(r, h2) / step;
+        for (cx, v) in row.iter_mut().enumerate() {
+            let tx = o.wavelength * freq(cx, w2) / step;
+            let (ax, ay) = (c * tx - s * ty, s * tx + c * ty);
+            let (ax, ay) = if o.turn.1 { (ay, ax) } else { (ax, ay) };
+            let sign = if (r == 0 && cx == 0) || ax.hypot(ay) > limit { 0.0 } else { CTF_SIGN * o.chi(ax, ay).sin().signum() };
+            *v *= sign as f32;
+        }
+    });
+    fft::fft2(&mut d, w2, h2, true, &never).expect("never stopped");
+    let scale = 1.0 / (h2 * w2) as f32;
+    (0..h * w).map(|i| d[(i / w) * w2 + i % w].re * scale).collect()
+}
+
 fn apply(m: [[f64; 2]; 2], k: [f64; 2]) -> [f64; 2] {
     [m[0][0] * k[0] + m[0][1] * k[1], m[1][0] * k[0] + m[1][1] * k[1]]
 }
 
-/// The disc's groups of pixels and their images.
-struct Groups {
+/// Groups of the bright disc's pixels and each one's image over the scan: what the images moved
+/// back and added are made from.
+pub struct Stack {
+    pub scan: [usize; 2],
     /// Each group's image over the scan, as its value over its mean, less 1; one after another.
     images: Vec<f32>,
-    /// Each group's square on the pattern, and its place from the disc's centre.
+    /// Each group's square on the pattern, and its place from the disc's centre (x, y), in the
+    /// held pixels.
     keys: Vec<(i64, i64)>,
     at: Vec<[f64; 2]>,
+    /// Each group's weight: its mean counts (0 for a group with none).
     weight: Vec<f64>,
+    /// The mean counts, all groups together.
     level: f64,
-    g: usize,
+    /// The side of a group, in the held pixels.
+    pub group: usize,
+    /// Each group's mean of the two weights its pixels' counts are taken with for a centre of
+    /// mass (x and y), when one was asked for.
+    moments: Vec<[f64; 2]>,
+    /// The mean counts of an area's pixels that were left out as outside the bright disc, and of
+    /// all its pixels.
+    pub outside: (f64, f64),
 }
 
-fn groups(held: &Held, centre: [f64; 2], radius: f64, mask: Option<&[bool]>, stop: &Stop) -> Result<Groups, String> {
+/// What [`Stack::upsampled`] makes, on a grid `size` (rows, columns).
+pub struct Upsampled {
+    pub size: [usize; 2],
+    /// The counts of the pixels' images moved back and added: the bright field over the pixels.
+    pub image: Vec<f32>,
+    /// The centre of mass (x, y), in the units of the weights it was asked with; NaN where no
+    /// counts fell. Only when it was asked for.
+    pub com: Option<[Vec<f32>; 2]>,
+}
+
+/// The weights a pixel's counts are taken with for the centre of mass (x and y), by its place in
+/// the held pattern.
+pub type Moments<'a> = (&'a dyn Fn(usize) -> f64, &'a dyn Fn(usize) -> f64);
+
+/// Which pixels of the disc a stack is made of.
+struct Pick<'a> {
+    /// Pixels whose centres are nearer the disc's centre than this.
+    inside: f64,
+    /// Only these, if given (held pattern pixels).
+    area: Option<&'a [bool]>,
+    /// A group at the disc's edge with under half its pixels is left out.
+    whole: bool,
+    moments: Option<Moments<'a>>,
+}
+
+impl Stack {
+    pub fn bytes(&self) -> u64 {
+        4 * self.images.len() as u64
+    }
+
+    /// How many groups of pixels it has.
+    pub fn groups(&self) -> usize {
+        self.at.len()
+    }
+
+    /// The images moved back by `m` k (k a group's place on the pattern) and added on a grid `u`
+    /// times finer than the scan, each value shared between its four nearest points of the grid
+    /// and the sums smoothed a little on a finer grid (half a fine pixel, as py4DSTEM's kernel),
+    /// so that points few values fell near are not left out. Where no value fell, the image is its
+    /// mean. The centre of mass is the moments' sums over the counts' sum, point by point.
+    pub fn upsampled(&self, m: [[f64; 2]; 2], u: usize) -> Upsampled {
+        let u = u.max(1);
+        let size = [self.scan[0] * u, self.scan[1] * u];
+        let shifts: Vec<[f64; 2]> = self.at.iter().map(|k| apply(m, *k)).collect();
+        let mut s = sums(self, &shifts, u);
+        if u > 1 {
+            for v in s.iter_mut() {
+                *v = smooth(v, size[0], size[1], 0.5);
+            }
+        }
+        let (den, num) = (&s[0], &s[1]);
+        let most = den.iter().fold(0f32, |m, v| m.max(*v));
+        let level = self.level;
+        let image = num.iter().zip(den).map(|(a, d)| if *d > most * 1e-6 { (level * (*a as f64 / *d as f64)) as f32 } else { level as f32 }).collect();
+        // Each fine point is reached by only some of the pixels (those whose shift lands near it),
+        // whose moments' mean and spread are not the whole detector's. The centre of mass there is
+        // taken from the mean those pixels give with no contrast, scaled by the whole detector's
+        // spread of moments over theirs (a regression on the moments), and put on the whole
+        // detector's mean.
+        let com = (s.len() == 9).then(|| {
+            let total: f64 = self.weight.iter().sum::<f64>().max(1e-300);
+            let all = |f: &dyn Fn(&[f64; 2]) -> f64| self.moments.iter().zip(&self.weight).map(|(m, w)| f(m) * w).sum::<f64>() / total;
+            let (ax, ay) = (all(&|m| m[0]), all(&|m| m[1]));
+            let whole = [all(&|m| m[0] * m[0]) - ax * ax, all(&|m| m[0] * m[1]) - ax * ay, all(&|m| m[1] * m[1]) - ay * ay];
+            let (mut cx, mut cy) = (vec![f32::NAN; num.len()], vec![f32::NAN; num.len()]);
+            for i in 0..num.len() {
+                if num[i] <= most * 1e-6 {
+                    continue;
+                }
+                let (n, d) = (num[i] as f64, den[i] as f64);
+                let (gx, gy) = (s[4][i] as f64 / d, s[5][i] as f64 / d);
+                let (sxx, sxy, syy) = (s[6][i] as f64 / d - gx * gx, s[7][i] as f64 / d - gx * gy, s[8][i] as f64 / d - gy * gy);
+                let (dx, dy) = (s[2][i] as f64 / n - gx, s[3][i] as f64 / n - gy);
+                // The whole detector's spread times the inverse of these pixels' spread, when theirs
+                // can be inverted; else as it is.
+                let det = sxx * syy - sxy * sxy;
+                let (ex, ey) = if det > 1e-6 * (whole[0] * whole[2]).max(1e-300) {
+                    let (ix, iy) = ((syy * dx - sxy * dy) / det, (sxx * dy - sxy * dx) / det);
+                    (whole[0] * ix + whole[1] * iy, whole[1] * ix + whole[2] * iy)
+                } else {
+                    (dx, dy)
+                };
+                cx[i] = (ax + ex) as f32;
+                cy[i] = (ay + ey) as f32;
+            }
+            [cx, cy]
+        });
+        Upsampled { size, image, com }
+    }
+}
+
+/// The images of the disc's pixels in square groups (at most `MOST_GROUPS`), each group's found in
+/// one pass over the patterns.
+fn stack_of(held: &Held, centre: [f64; 2], mask: Option<&[bool]>, pick: &Pick, stop: &Stop) -> Result<Stack, String> {
     let n = held.scan[0] * held.scan[1];
     let (dh, dw) = (held.det[0], held.det[1]);
-    // The disc's pixels, less its edge, where pixels are only partly lit.
-    let inside = if radius > 4.0 { radius - 0.5 } else { radius };
     let mut pixels: Vec<(usize, [f64; 2])> = Vec::new();
+    let (mut outside, mut all) = (0f64, 0f64);
     for y in 0..dh {
         for x in 0..dw {
             let p = y * dw + x;
+            if mask.is_some_and(|m| m.get(p).copied().unwrap_or(false)) || pick.area.is_some_and(|a| !a.get(p).copied().unwrap_or(false)) {
+                continue;
+            }
+            let counts = held.mean.get(p).map_or(0.0, |v| v.max(0.0) as f64);
+            all += counts;
             let k = [x as f64 + 0.5 - centre[0], y as f64 + 0.5 - centre[1]];
-            if k[0].hypot(k[1]) < inside && !mask.is_some_and(|m| m.get(p).copied().unwrap_or(false)) {
+            if k[0].hypot(k[1]) < pick.inside {
                 pixels.push((p, k));
+            } else {
+                outside += counts;
             }
         }
     }
-    if pixels.len() < 4 {
-        return Err("too few pixels in the bright disc".into());
+    let least = if pick.whole { 4 } else { 1 };
+    if pixels.len() < least {
+        return Err(if pick.area.is_some() { "the detector is outside the bright disc".into() } else { "too few pixels in the bright disc".into() });
     }
     let mut g = 1usize;
     while pixels.len() > MOST_GROUPS * g * g {
@@ -292,16 +463,17 @@ fn groups(held: &Held, centre: [f64; 2], radius: f64, mask: Option<&[bool]>, sto
     for (p, k) in pixels {
         blocks.entry(((k[0] / g as f64).floor() as i64, (k[1] / g as f64).floor() as i64)).or_default().push((p, k));
     }
-    // A group at the disc's edge with under half its pixels is left out.
-    let blocks: Vec<((i64, i64), Vec<(usize, [f64; 2])>)> = blocks.into_iter().filter(|(_, v)| 2 * v.len() >= g * g).collect();
-    if blocks.len() < 4 {
+    let blocks: Vec<((i64, i64), Vec<(usize, [f64; 2])>)> = blocks.into_iter().filter(|(_, v)| !pick.whole || 2 * v.len() >= g * g).collect();
+    if blocks.len() < least {
         return Err("too few pixels in the bright disc".into());
     }
     let keys: Vec<(i64, i64)> = blocks.iter().map(|b| b.0).collect();
-    let at: Vec<[f64; 2]> = blocks.iter().map(|(_, v)| {
-        let c = v.len() as f64;
-        [v.iter().map(|p| p.1[0]).sum::<f64>() / c, v.iter().map(|p| p.1[1]).sum::<f64>() / c]
-    }).collect();
+    let mean_of = |v: &[(usize, [f64; 2])], f: &dyn Fn(&(usize, [f64; 2])) -> f64| v.iter().map(f).sum::<f64>() / v.len() as f64;
+    let at: Vec<[f64; 2]> = blocks.iter().map(|(_, v)| [mean_of(v, &|p| p.1[0]), mean_of(v, &|p| p.1[1])]).collect();
+    let moments: Vec<[f64; 2]> = match pick.moments {
+        Some((fx, fy)) => blocks.iter().map(|(_, v)| [mean_of(v, &|p| fx(p.0)), mean_of(v, &|p| fy(p.0))]).collect(),
+        None => Vec::new(),
+    };
     let lists: Vec<Vec<usize>> = blocks.iter().map(|(_, v)| v.iter().map(|p| p.0).collect()).collect();
     super::report(0.0, "Parallax");
     let mut images = held.runs_of(&lists, stop)?;
@@ -321,7 +493,22 @@ fn groups(held: &Held, centre: [f64; 2], radius: f64, mask: Option<&[bool]>, sto
     if !(level > 0.0) {
         return Err("no counts in the bright disc".into());
     }
-    Ok(Groups { images, keys, at, weight, level, g })
+    Ok(Stack { scan: held.scan, images, keys, at, weight, level, group: g, moments, outside: (outside, all) })
+}
+
+/// The disc's pixels for the alignment: inside its edge, where pixels are only partly lit.
+fn groups(held: &Held, centre: [f64; 2], radius: f64, mask: Option<&[bool]>, stop: &Stop) -> Result<Stack, String> {
+    let inside = if radius > 4.0 { radius - 0.5 } else { radius };
+    stack_of(held, centre, mask, &Pick { inside, area: None, whole: true, moments: None }, stop)
+}
+
+/// The images of the pixels of a detector's `area` (true for each held pattern pixel in it) that
+/// lie in the bright disc (`centre`, `radius`; its edge, half a pixel out, included), for its
+/// image upsampled ([`Stack::upsampled`]), with the centre of mass's weights if `moments` gives
+/// them. Pixels of the area outside the disc are left out (they have no shift: a dark-field image
+/// is the same from every pixel) and counted.
+pub fn stack(held: &Held, centre: [f64; 2], radius: f64, mask: Option<&[bool]>, area: &[bool], moments: Option<Moments>, stop: &Stop) -> Result<Stack, String> {
+    stack_of(held, centre, mask, &Pick { inside: radius + 0.5, area: Some(area), whole: false, moments }, stop)
 }
 
 /// The groups' images and fitted shifts. `centre` and `radius` are the bright disc's, in the held
@@ -345,8 +532,8 @@ pub fn align_with(held: &Held, centre: [f64; 2], radius: f64, mask: Option<&[boo
         Method::Standard => standard(&gr, held.scan, radius, settings, seed, stop)?,
         Method::Sharpest => sharpest(&gr, held.scan, radius, seed, stop)?,
     };
-    let Groups { images, at, weight, level, g, .. } = gr;
-    Ok(Aligned { scan: held.scan, images, at, weight, level, radius, group: g, m, method, rounds })
+    let group = gr.group;
+    Ok(Aligned { scan: held.scan, stack: gr, radius, group, m, method, rounds })
 }
 
 type C = Complex<f32>;
@@ -484,7 +671,7 @@ fn best_shift(reference: &[C], b: &[C], ph: usize, pw: usize, up: usize, smooth:
 }
 
 /// The standard method (see the module's notes): the shift matrix and each level's fit.
-fn standard(gr: &Groups, scan: [usize; 2], radius: f64, set: &Standard, seed: Option<[[f64; 2]; 2]>, stop: &Stop) -> Result<([[f64; 2]; 2], Vec<Round>), String> {
+fn standard(gr: &Stack, scan: [usize; 2], radius: f64, set: &Standard, seed: Option<[[f64; 2]; 2]>, stop: &Stop) -> Result<([[f64; 2]; 2], Vec<Round>), String> {
     let [h, w] = scan;
     let n = h * w;
     // The window at the edges: sin^2 over `edge` pixels, as py4DSTEM's, but at most an eighth of
@@ -643,11 +830,11 @@ fn fit(pairs: &[([f64; 2], [f64; 2])], robust: bool) -> Option<([[f64; 2]; 2], f
 }
 
 /// The sharpest-image method (see the module's notes): the shift matrix and each stage's.
-fn sharpest(gr: &Groups, scan: [usize; 2], radius: f64, seed: Option<[[f64; 2]; 2]>, stop: &Stop) -> Result<([[f64; 2]; 2], Vec<Round>), String> {
+fn sharpest(gr: &Stack, scan: [usize; 2], radius: f64, seed: Option<[[f64; 2]; 2]>, stop: &Stop) -> Result<([[f64; 2]; 2], Vec<Round>), String> {
     let [h, w] = scan;
     let n = h * w;
-    let Groups { images, keys, at, weight, g, .. } = gr;
-    let g = *g;
+    let Stack { images, keys, at, weight, group, .. } = gr;
+    let g = *group;
     // The search, on groups put together into about 6 across the disc: each turn, mirrored and
     // not, and each shift at the disc's edge up to a sixth of the scan, without astigmatism.
     let across = 2.0 * radius / g as f64;
@@ -793,53 +980,96 @@ fn contrast(num: &[f32], den: &[f32], scan: [usize; 2]) -> f64 {
     (s2 / c - mean * mean).max(0.0).sqrt()
 }
 
-/// Images moved back by `shifts` (scan columns, rows) and added on a grid `u` times finer, each
-/// weighted by `weight`, each value shared between the four nearest points of the grid. On a
-/// finer grid, both sums are smoothed a little (half a fine pixel), as py4DSTEM's kernel, so that
-/// points few values fell near are not left out. Returns the weighted mean at each point.
-fn splat(images: &[f32], n: usize, scan: [usize; 2], shifts: &[[f64; 2]], weight: &[f64], u: usize) -> Vec<f32> {
-    let [h, w] = scan;
+/// The sums of [`Stack::upsampled`] before they are smoothed and divided, on a grid `u` times
+/// finer than the scan: the weights, the weighted counts (as each group's value over its mean)
+/// and, with moments, the counts weighted by each moment and the weights by each moment. Each group's image moved back by its
+/// shift (scan columns, rows), each value shared between the four nearest points of the grid.
+/// Worked out a row of the grid at a time, the rows shared out between the cores.
+fn sums(st: &Stack, shifts: &[[f64; 2]], u: usize) -> Vec<Vec<f32>> {
+    let [h, w] = st.scan;
+    let n = h * w;
     let (hu, wu) = (h * u, w * u);
-    let (mut num, mut den) = sums(images, n, scan, shifts, weight, u);
-    if u > 1 {
-        num = smooth(&num, hu, wu, 0.5);
-        den = smooth(&den, hu, wu, 0.5);
+    let k = if st.moments.is_empty() { 2 } else { 9 };
+    // Where each group's pixel (y, x) lands: (y - shift) u + (u - 1) / 2, the same fraction for
+    // all its pixels.
+    struct Place {
+        j: usize,
+        fy: i64,
+        ty: f32,
+        fx: i64,
+        tx: f32,
+        wt: f32,
+        mx: f32,
+        my: f32,
     }
-    let most = den.iter().fold(0f32, |m, v| m.max(*v));
-    num.iter().zip(&den).map(|(a, d)| if *d > most * 1e-6 { a / d } else { 0.0 }).collect()
-}
-
-/// The two sums of [`splat`], before they are smoothed and divided: the weighted values at each
-/// point of the grid, and the weights.
-fn sums(images: &[f32], n: usize, scan: [usize; 2], shifts: &[[f64; 2]], weight: &[f64], u: usize) -> (Vec<f32>, Vec<f32>) {
-    let len = scan[0] * u * scan[1] * u;
-    let used: Vec<usize> = (0..shifts.len()).filter(|j| weight[*j] > 0.0 && shifts[*j][0].is_finite() && shifts[*j][1].is_finite()).collect();
-    let chunk = used.len().div_ceil(rayon::current_num_threads().max(1)).max(1);
-    let (num, den) = used
-        .par_chunks(chunk)
-        .map(|js| {
-            let (mut num, mut den) = (vec![0f32; len], vec![0f32; len]);
-            for &j in js {
-                splat_one(&images[j * n..(j + 1) * n], scan, shifts[j], weight[j] as f32, u, &mut num, &mut den);
-            }
-            (num, den)
+    let places: Vec<Place> = (0..shifts.len())
+        .filter(|j| st.weight[*j] > 0.0 && shifts[*j][0].is_finite() && shifts[*j][1].is_finite())
+        .map(|j| {
+            let oy = -shifts[j][1] * u as f64 + (u as f64 - 1.0) / 2.0;
+            let ox = -shifts[j][0] * u as f64 + (u as f64 - 1.0) / 2.0;
+            let mo = st.moments.get(j).copied().unwrap_or([0.0, 0.0]);
+            Place { j, fy: oy.floor() as i64, ty: (oy - oy.floor()) as f32, fx: ox.floor() as i64, tx: (ox - ox.floor()) as f32, wt: st.weight[j] as f32, mx: mo[0] as f32, my: mo[1] as f32 }
         })
-        .reduce(
-            || (Vec::new(), Vec::new()),
-            |a, b| {
-                if a.0.is_empty() {
-                    return b;
+        .collect();
+    let ui = u as i64;
+    let mut buf = vec![0f32; hu * k * wu];
+    buf.par_chunks_mut(k * wu).enumerate().for_each(|(r, row)| {
+        let (den, rest) = row.split_at_mut(wu);
+        let (num, rest) = rest.split_at_mut(wu);
+        let (xs, rest) = rest.split_at_mut(rest.len().min(wu));
+        let (ys, rest) = rest.split_at_mut(rest.len().min(wu));
+        let (gx, rest) = rest.split_at_mut(rest.len().min(wu));
+        let (gy, rest) = rest.split_at_mut(rest.len().min(wu));
+        let (gxx, rest) = rest.split_at_mut(rest.len().min(wu));
+        let (gxy, gyy) = rest.split_at_mut(rest.len().min(wu));
+        for p in &places {
+            for (dy, wy) in [(0i64, 1.0 - p.ty), (1, p.ty)] {
+                let t = r as i64 - p.fy - dy;
+                if wy == 0.0 || t < 0 || t % ui != 0 || t / ui >= h as i64 {
+                    continue;
                 }
-                if b.0.is_empty() {
-                    return a;
+                let y = (t / ui) as usize;
+                let src = &st.images[p.j * n + y * w..p.j * n + (y + 1) * w];
+                for (dx, wx) in [(0i64, 1.0 - p.tx), (1, p.tx)] {
+                    let off = p.fx + dx;
+                    // The pixels whose column x u + off is on the grid.
+                    let x0 = if off >= 0 { 0 } else { (-off + ui - 1) / ui };
+                    let x1 = if wu as i64 - 1 - off < 0 { 0 } else { ((wu as i64 - 1 - off) / ui + 1).min(w as i64) };
+                    if wx == 0.0 || x0 >= x1 {
+                        continue;
+                    }
+                    let f = p.wt * wy * wx;
+                    let cols = (x0..x1).map(|x| (x as usize, (x * ui + off) as usize));
+                    if k == 2 {
+                        for (x, c) in cols {
+                            den[c] += f;
+                            num[c] += f * (1.0 + src[x]);
+                        }
+                    } else {
+                        for (x, c) in cols {
+                            let v = f * (1.0 + src[x]);
+                            den[c] += f;
+                            num[c] += v;
+                            xs[c] += v * p.mx;
+                            ys[c] += v * p.my;
+                            gx[c] += f * p.mx;
+                            gy[c] += f * p.my;
+                            gxx[c] += f * p.mx * p.mx;
+                            gxy[c] += f * p.mx * p.my;
+                            gyy[c] += f * p.my * p.my;
+                        }
+                    }
                 }
-                let (mut an, mut ad) = a;
-                an.iter_mut().zip(&b.0).for_each(|(x, y)| *x += y);
-                ad.iter_mut().zip(&b.1).for_each(|(x, y)| *x += y);
-                (an, ad)
-            },
-        );
-    if num.is_empty() { (vec![0.0; len], vec![0.0; len]) } else { (num, den) }
+            }
+        }
+    });
+    let mut out = vec![Vec::with_capacity(hu * wu); k];
+    for row in buf.chunks(k * wu) {
+        for (i, o) in out.iter_mut().enumerate() {
+            o.extend_from_slice(&row[i * wu..(i + 1) * wu]);
+        }
+    }
+    out
 }
 
 /// One image moved back by `shift` and added to the sums with weight `wt` (negative to take it
@@ -1045,7 +1275,8 @@ pub(crate) mod tests {
     fn the_fit_fits_when_its_shifts_are_close_to_it_and_large_enough() {
         let fitted = |m: [[f64; 2]; 2], scores: [f64; 2], subsets: usize| {
             let round = |score: f64| Round { groups: subsets, m, score, found: Vec::new() };
-            Aligned { scan: [8, 8], images: Vec::new(), at: Vec::new(), weight: Vec::new(), level: 1.0, radius: 10.0, group: 1, m, method: Method::Standard, rounds: vec![round(9.0), round(scores[0]), round(scores[1])] }
+            let stack = Stack { scan: [8, 8], images: Vec::new(), keys: Vec::new(), at: Vec::new(), weight: Vec::new(), level: 1.0, group: 1, moments: Vec::new(), outside: (0.0, 0.0) };
+            Aligned { scan: [8, 8], stack, radius: 10.0, group: 1, m, method: Method::Standard, rounds: vec![round(9.0), round(scores[0]), round(scores[1])] }
         };
         // Half a scan pixel a pattern pixel: 5 at the disc's edge.
         let m = [[0.5, 0.0], [0.0, 0.5]];
@@ -1056,6 +1287,9 @@ pub(crate) mod tests {
         assert!(!fitted(m, [3.3, 3.4], 177).fits().1 && !fitted(m, [12.0, 0.0], 256).fits().1);
         // Close to the fit, but too small to say which way they point (near focus).
         assert!(!fitted([[0.01, 0.0], [0.0, 0.01]], [0.5, 0.4], 177).fits().1);
+        // A scan too coarse for the lattice: shifts within the limit, but as large as the fitted
+        // shift at the edge (2.85 from a fit of 2.67).
+        assert!(!fitted([[0.267, 0.0], [0.0, 0.267]], [2.6, 2.85], 177).fits().1);
         // The sharpest method has no shifts to fit.
         assert!(!Aligned { method: Method::Sharpest, ..fitted(m, [0.1, 0.1], 100) }.fits().1);
     }
@@ -1075,6 +1309,192 @@ pub(crate) mod tests {
             let img = a.render(2);
             let mean = img.iter().map(|v| *v as f64).sum::<f64>() / img.len() as f64;
             assert!(img.iter().all(|v| v.is_finite() && (*v as f64) < 2.0 * mean));
+        }
+    }
+
+    /// Smooth fields for the centre of mass's tests: the specimen's own contrast, and the two
+    /// components of a field that tilts the beam.
+    fn soft(x: f64, y: f64) -> f64 {
+        let bump = |cx: f64, cy: f64, s: f64| (-((x - cx).powi(2) + (y - cy).powi(2)) / (2.0 * s * s)).exp();
+        bump(14.0, 15.0, 3.0) + 0.7 * bump(33.0, 30.0, 2.5) + 0.5 * bump(20.0, 34.0, 2.0)
+    }
+    fn tilt(x: f64, y: f64) -> [f64; 2] {
+        [(x * 0.21).sin() * (y * 0.13).cos(), (x * 0.11 + 0.4).cos() * (y * 0.19).sin()]
+    }
+
+    /// A 48 x 48 scan of 24 x 24 patterns with a disc of radius 8 at (12, 12) whose pixel at k sees
+    /// the specimen moved by `m` k, its counts leaning by the field: 100 (1 + 0.3 soft + 0.04 k.tilt
+    /// / 8). Outside the disc 1 count.
+    fn leaning(m: [[f64; 2]; 2]) -> Held {
+        let (scan, det) = ([48usize, 48usize], [24usize, 24usize]);
+        let n = scan[0] * scan[1];
+        let mut data = vec![1f32; det[0] * det[1] * n];
+        for p in 0..det[0] * det[1] {
+            let k = [(p % det[1]) as f64 + 0.5 - 12.0, (p / det[1]) as f64 + 0.5 - 12.0];
+            if k[0].hypot(k[1]) >= 8.0 {
+                continue;
+            }
+            let sh = apply(m, k);
+            for i in 0..n {
+                let (x, y) = ((i % scan[1]) as f64 - sh[0], (i / scan[1]) as f64 - sh[1]);
+                let t = tilt(x, y);
+                data[p * n + i] = (100.0 * (1.0 + 0.3 * soft(x, y) + 0.04 * (k[0] * t[0] + k[1] * t[1]) / 8.0)) as f32;
+            }
+        }
+        Held::from_f32(scan, det, data)
+    }
+
+    /// The counts each pixel of `leaning` gives at scan point (x, y) once moved back: the same
+    /// for every shift.
+    fn leaning_at(p: usize, x: f64, y: f64) -> f64 {
+        let k = [(p % 24) as f64 + 0.5 - 12.0, (p / 24) as f64 + 0.5 - 12.0];
+        if k[0].hypot(k[1]) >= 8.0 {
+            return 1.0;
+        }
+        let t = tilt(x, y);
+        100.0 * (1.0 + 0.3 * soft(x, y) + 0.04 * (k[0] * t[0] + k[1] * t[1]) / 8.0)
+    }
+
+    #[test]
+    fn known_shifts_give_the_known_upsampled_image_and_centre_of_mass() {
+        let m = [[0.45, -0.2], [0.2, 0.45]];
+        let held = leaning(m);
+        // A ring inside the disc, as a detector: its pixels.
+        let area: Vec<bool> = (0..576).map(|p| {
+            let k = [(p % 24) as f64 + 0.5 - 12.0, (p / 24) as f64 + 0.5 - 12.0];
+            (2.0..6.5).contains(&k[0].hypot(k[1]))
+        }).collect();
+        let fx = |p: usize| (p % 24) as f64 + 0.5;
+        let fy = |p: usize| (p / 24) as f64 + 0.5;
+        let st = stack(&held, [12.0, 12.0], 8.0, None, &area, Some((&fx, &fy)), &Stop::never()).unwrap();
+        assert_eq!((st.group, st.outside.0), (1, 0.0));
+        let pixels: Vec<usize> = (0..576).filter(|p| area[*p]).collect();
+        for u in [1usize, 2, 4] {
+            for (shifts, plain) in [(m, false), ([[0.0; 2]; 2], true)] {
+                let up = st.upsampled(shifts, u);
+                let [cx, cy] = up.com.as_ref().unwrap();
+                assert_eq!(up.size, [48 * u, 48 * u]);
+                // Inside a margin, against the counts and centre of mass each fine point should
+                // have: the images moved back all show the same point.
+                let (mut worst_i, mut worst_c, mut scale_c) = (0f64, 0f64, 0f64);
+                for fr in (10 * u..38 * u).step_by(u.max(1)) {
+                    for fc in (10 * u..38 * u).step_by(u.max(1)) {
+                        let (y, x) = ((fr as f64 - (u as f64 - 1.0) / 2.0) / u as f64, (fc as f64 - (u as f64 - 1.0) / 2.0) / u as f64);
+                        let counts: Vec<f64> = pixels.iter().map(|p| leaning_at(*p, x, y)).collect();
+                        let sum: f64 = counts.iter().sum();
+                        let mx = pixels.iter().zip(&counts).map(|(p, c)| fx(*p) * c).sum::<f64>() / sum;
+                        let my = pixels.iter().zip(&counts).map(|(p, c)| fy(*p) * c).sum::<f64>() / sum;
+                        let i = fr * 48 * u + fc;
+                        worst_i = worst_i.max((up.image[i] as f64 / sum - 1.0).abs());
+                        worst_c = worst_c.max((cx[i] as f64 - mx).abs().max((cy[i] as f64 - my).abs()));
+                        scale_c = scale_c.max((mx - 12.0).abs().max((my - 12.0).abs()));
+                    }
+                }
+                if plain {
+                    // Not moved back, the pixels' images disagree.
+                    assert!(worst_i > 0.03 && worst_c > 0.1 * scale_c, "u {u}, not moved: image {worst_i}, com {worst_c} of {scale_c}");
+                } else {
+                    assert!(worst_i < 0.01 && worst_c < 0.08 * scale_c, "u {u}: image {worst_i}, com {worst_c} of {scale_c}");
+                }
+            }
+        }
+        // Without shifts and on the scan's grid: exactly the detector's image and centre of mass.
+        let held = leaning([[0.0; 2]; 2]);
+        let st = stack(&held, [12.0, 12.0], 8.0, None, &area, Some((&fx, &fy)), &Stop::never()).unwrap();
+        let up = st.upsampled([[0.0; 2]; 2], 1);
+        let det = crate::fourd::Detector { pixels: pixels.iter().map(|p| (*p as u32, 1.0)).collect() };
+        let want = held.images(std::slice::from_ref(&det)).remove(0);
+        assert!(up.image.iter().zip(&want).all(|(a, b)| (a - b).abs() <= 1e-4 * b.abs()));
+        let com = crate::fourd::com::com(&held, &det);
+        let [cx, cy] = up.com.unwrap();
+        let mean = |v: &[f32]| v.iter().map(|a| *a as f64).sum::<f64>() / v.len() as f64;
+        let (mx, my) = (mean(&cx), mean(&cy));
+        assert!(cx.iter().zip(&com.x).all(|(a, b)| (*a as f64 - mx - *b as f64).abs() < 1e-4));
+        assert!(cy.iter().zip(&com.y).all(|(a, b)| (*a as f64 - my - *b as f64).abs() < 1e-4));
+    }
+
+    #[test]
+    fn pixels_of_a_detector_outside_the_disc_are_left_out_and_counted() {
+        let held = leaning([[0.3, 0.0], [0.0, 0.3]]);
+        // A disc of radius 11: the bright disc and a ring of dark pixels round it.
+        let area: Vec<bool> = (0..576).map(|p| ((p % 24) as f64 + 0.5 - 12.0).hypot((p / 24) as f64 + 0.5 - 12.0) < 11.0).collect();
+        let st = stack(&held, [12.0, 12.0], 8.0, None, &area, None, &Stop::never()).unwrap();
+        let dark = (0..576).filter(|p| area[*p] && ((p % 24) as f64 + 0.5 - 12.0).hypot((p / 24) as f64 + 0.5 - 12.0) >= 8.5).count() as f64;
+        assert!((st.outside.0 - dark).abs() < 1e-3 * dark && st.outside.1 > st.outside.0, "{:?} against {dark} dark pixels", st.outside);
+        // A detector all outside: no image to make.
+        let far: Vec<bool> = (0..576).map(|p| ((p % 24) as f64 + 0.5 - 12.0).hypot((p / 24) as f64 + 0.5 - 12.0) > 10.0).collect();
+        assert!(stack(&held, [12.0, 12.0], 8.0, None, &far, None, &Stop::never()).is_err());
+    }
+
+    /// The probe's phase's sign at each frequency of a `size` grid mirrored both ways, as
+    /// `corrected` takes it, applied to `img` there: what the bright field does to a phase.
+    fn through_ctf(img: &[f64], size: [usize; 2], u: usize, o: &Optics, signed: bool) -> Vec<f64> {
+        let [h, w] = size;
+        let (h2, w2) = (2 * h, 2 * w);
+        let mut d = vec![Complex::new(0f32, 0.0); h2 * w2];
+        for r in 0..h2 {
+            for c in 0..w2 {
+                let (rr, cc) = (if r < h { r } else { h2 - 1 - r }, if c < w { c } else { w2 - 1 - c });
+                d[r * w2 + c] = Complex::new(img[rr * w + cc] as f32, 0.0);
+            }
+        }
+        let never = Stop::never();
+        fft::fft2(&mut d, w2, h2, false, &never).unwrap();
+        let step = o.step / u as f64;
+        let (s, c) = ((-o.turn.0).to_radians().sin(), (-o.turn.0).to_radians().cos());
+        for r in 0..h2 {
+            for cx in 0..w2 {
+                let (tx, ty) = (o.wavelength * freq(cx, w2) / step, o.wavelength * freq(r, h2) / step);
+                let (ax, ay) = (c * tx - s * ty, s * tx + c * ty);
+                let (ax, ay) = if o.turn.1 { (ay, ax) } else { (ax, ay) };
+                let chi = o.chi(ax, ay);
+                let t = if ax.hypot(ay) > 2.0 * o.semi_angle || (r == 0 && cx == 0) { 0.0 } else if signed { CTF_SIGN * chi.sin() } else { chi.sin().abs() };
+                d[r * w2 + cx] *= t as f32;
+            }
+        }
+        fft::fft2(&mut d, w2, h2, true, &never).unwrap();
+        (0..h * w).map(|i| d[(i / w) * w2 + i % w].re as f64 / (h2 * w2) as f64).collect()
+    }
+
+    fn correlation(a: &[f64], b: &[f64]) -> f64 {
+        let n = a.len() as f64;
+        let (ma, mb) = (a.iter().sum::<f64>() / n, b.iter().sum::<f64>() / n);
+        let (mut ab, mut aa, mut bb) = (0.0, 0.0, 0.0);
+        for (x, y) in a.iter().zip(b) {
+            ab += (x - ma) * (y - mb);
+            aa += (x - ma).powi(2);
+            bb += (y - mb).powi(2);
+        }
+        ab / (aa * bb).sqrt()
+    }
+
+    #[test]
+    fn the_correction_turns_back_what_the_defocus_turned_over() {
+        // Atoms: sharp bumps on a 64 x 64 grid of 0.03 nm, upsampled 2 from a 0.06 nm scan; the
+        // bright field's transfer has several zeros out to twice the semi-angle at these defoci.
+        let size = [64usize, 64usize];
+        let atoms: Vec<f64> = (0..64 * 64).map(|i| {
+            let (x, y) = ((i % 64) as f64, (i / 64) as f64);
+            [(20.0, 22.0), (31.5, 40.0), (44.0, 18.5), (12.0, 47.0), (50.0, 49.0)].iter().map(|(cx, cy)| (-((x - cx).powi(2) + (y - cy).powi(2)) / 2.0).exp()).sum()
+        }).collect();
+        for (df, astig, turn) in [(12.0, (0.0, 0.0), (0.0, false)), (-12.0, (0.0, 0.0), (0.0, false)), (8.0, (3.0, 25.0), (35.0, true))] {
+            let o = Optics { wavelength: 0.00418, semi_angle: 0.03, step: 0.06, turn, defocus: df, astig, trefoil: (0.0, 0.0), cs: 0.0 };
+            // The bright field the phase gives, as counts.
+            let bf = through_ctf(&atoms, size, 2, &o, true);
+            let image: Vec<f32> = bf.iter().map(|v| (100.0 * (1.0 + 0.05 * v)) as f32).collect();
+            let got: Vec<f64> = corrected(&image, size, 2, &o).iter().map(|v| *v as f64).collect();
+            let want = through_ctf(&atoms, size, 2, &o, false);
+            // Away from the edges: there the image mirrored to join smoothly is not the atoms
+            // mirrored, once a turned astigmatism makes the transfer lopsided.
+            let inner = |v: &[f64]| (0..64 * 64).filter(|i| (12..52).contains(&(i % 64)) && (12..52).contains(&(i / 64))).map(|i| v[i]).collect::<Vec<f64>>();
+            let c = correlation(&inner(&got), &inner(&want));
+            assert!(c > 0.99, "{o:?}: {c}");
+            // The atoms come out bright either side of focus, where the plain bright field has
+            // them one way or the other.
+            assert!(correlation(&got, &atoms) > 0.3, "{o:?}: {}", correlation(&got, &atoms));
+            // The wrong defocus sign turns them over.
+            let wrong: Vec<f64> = corrected(&image, size, 2, &Optics { defocus: -df, ..o }).iter().map(|v| *v as f64).collect();
+            assert!(correlation(&wrong, &atoms) < correlation(&got, &atoms) - 0.3, "{o:?}");
         }
     }
 }

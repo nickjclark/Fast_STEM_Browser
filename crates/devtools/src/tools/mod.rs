@@ -34,6 +34,7 @@ pub mod scanline_eval;
 pub mod spectrum_check;
 pub mod spectrum_files_check;
 pub mod ssb_check;
+pub mod upsample_check;
 pub mod zero_loss_check;
 
 /// Every tool, by the name given on the command line.
@@ -72,5 +73,6 @@ pub const ALL: &[(&str, fn())] = &[
     ("spectrum_files_check", spectrum_files_check::main),
     ("parallax_check", parallax_check::main),
     ("ssb_check", ssb_check::main),
+    ("upsample_check", upsample_check::main),
     ("zero_loss_check", zero_loss_check::main),
 ];
