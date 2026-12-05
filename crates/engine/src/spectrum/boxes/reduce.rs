@@ -26,6 +26,9 @@ struct Last {
     method: Method,
     /// NMF's count of components; PCA finds the same whatever the count shown.
     k: usize,
+    poisson: bool,
+    /// The zero level, as its bits.
+    level: Option<u32>,
     comps: Arc<Comps>,
 }
 
@@ -43,6 +46,9 @@ impl SpectrumReduce {
     pub const TO: usize = 5;
     pub const REBUILD: usize = 6;
     pub const REBUILD_FROM: usize = 7;
+    pub const POISSON: usize = 8;
+    pub const ZERO_LEVEL: usize = 9;
+    pub const LEVEL: usize = 10;
 
     pub fn pca() -> Self {
         SpectrumReduce { method: Method::Pca }
@@ -58,6 +64,16 @@ impl SpectrumReduce {
 
     fn ticked(v: &Params, at: usize) -> bool {
         v.get(at).is_some_and(|v| v.choice() & 1 == 1)
+    }
+
+    /// Whether the data is Poisson-weighted first: by default for NMF, not for PCA.
+    fn poisson(&self, v: &Params) -> bool {
+        v.get(Self::POISSON).map_or(self.method == Method::Nmf, |v| v.choice() & 1 == 1)
+    }
+
+    /// The zero level taken off every value, when Zero level is ticked.
+    pub fn level(v: &Params) -> Option<f32> {
+        Self::ticked(v, Self::ZERO_LEVEL).then(|| v.get(Self::LEVEL).map_or(0.0, |v| v.num()) as f32).filter(|l| l.is_finite())
     }
 
     /// How many components the spectrum image is rebuilt from, if it is.
@@ -77,18 +93,19 @@ impl SpectrumReduce {
     /// else found.
     fn found(&self, job: &Job, sig: &Arc<EelsSignal>, region: &PcaRegion, k: usize) -> Result<Arc<Comps>, FilterError> {
         let wanted_k = if self.method == Method::Nmf { k } else { 0 };
+        let (poisson, level) = (self.poisson(job.v), Self::level(job.v));
         if let Some(l) = job.kept.get::<Last>() {
-            if Weak::ptr_eq(&l.of, &Arc::downgrade(sig)) && l.region == *region && l.method == self.method && l.k == wanted_k {
+            if Weak::ptr_eq(&l.of, &Arc::downgrade(sig)) && l.region == *region && l.method == self.method && l.k == wanted_k && l.poisson == poisson && l.level == level.map(f32::to_bits) {
                 return Ok(l.comps.clone());
             }
         }
         let made = match self.method {
-            Method::Pca => controlled(job, |ctl| run_pca(sig, region, ctl)),
-            Method::Nmf => reporting(job.progress, job.note, || run_nmf(sig, region, k, job.stop)),
+            Method::Pca => controlled(job, |ctl| run_pca(sig, region, poisson, level, ctl)),
+            Method::Nmf => reporting(job.progress, job.note, || run_nmf(sig, region, k, poisson, level, job.stop)),
         };
         let comps = Arc::new(made.map_err(|e| if job.stop.stale() { FilterError::Cancelled } else { FilterError::Msg(e) })?);
         let bytes = 4 * comps.spectra.iter().chain(&comps.maps).map(|m| m.len()).sum::<usize>() as u64;
-        job.kept.put(bytes, Last { of: Arc::downgrade(sig), region: region.clone(), method: self.method, k: wanted_k, comps: comps.clone() });
+        job.kept.put(bytes, Last { of: Arc::downgrade(sig), region: region.clone(), method: self.method, k: wanted_k, poisson, level: level.map(f32::to_bits), comps: comps.clone() });
         Ok(comps)
     }
 
@@ -137,6 +154,9 @@ impl BoxDef for SpectrumReduce {
             ParamDef { label: "To", kind: energy, default: Value::Num(f64::NAN), show_if: Some((Self::IN_WINDOW, &[1])) },
             ParamDef { label: "Rebuild from", kind: Kind::Flags(&["Rebuild from"]), default: Value::Choice(0), show_if: Some((Self::IN_RECTANGLE, &[0])) },
             ParamDef { label: "First components", kind: count, default: Value::Num(1.0), show_if: Some((Self::REBUILD, &[1])) },
+            ParamDef { label: "Poisson", kind: Kind::Flags(&["Poisson"]), default: Value::Choice((self.method == Method::Nmf) as usize), show_if: None },
+            ParamDef { label: "Zero level", kind: Kind::Flags(&["Zero level"]), default: Value::Choice(0), show_if: None },
+            ParamDef { label: "Level", kind: Kind::Typed { min: -1e12, max: 1e12, suffix: "" }, default: Value::Num(0.0), show_if: Some((Self::ZERO_LEVEL, &[1])) },
         ]
     }
     fn shapes(&self, v: &Params, inputs: &[Vec<Feed>]) -> Vec<Shape> {
@@ -214,6 +234,12 @@ impl BoxDef for SpectrumReduce {
         if Self::ticked(v, Self::IN_WINDOW) {
             s += ", In the energy window";
         }
+        if self.poisson(v) {
+            s += ", Poisson";
+        }
+        if let Some(l) = Self::level(v) {
+            s += &format!(", Zero level {l}");
+        }
         if let Some(n) = Self::rebuild(v) {
             s += &format!(", Rebuild from {n}");
         }
@@ -235,6 +261,9 @@ impl BoxDef for SpectrumReduce {
     fn components(&self) -> Option<(&'static str, &'static str)> {
         Some((Self::MAPS, Self::SPECTRA))
     }
+    fn zero_level(&self) -> Option<(usize, usize)> {
+        Some((Self::ZERO_LEVEL, Self::LEVEL))
+    }
     fn bar(&self) -> bool {
         true
     }
@@ -249,7 +278,7 @@ mod tests {
     use super::super::made_up::{run, signal};
     use super::*;
     use crate::graph::{Boxes, Pass, Slot};
-    use crate::spectrum::{Control, decompose_binned, nmf};
+    use crate::spectrum::{Control, Floor, decompose_binned, nmf};
     use crate::filters::Stop;
 
     fn settings(k: usize, rect: Option<[f64; 4]>, window: Option<(f64, f64)>, rebuild: Option<usize>) -> Params {
@@ -263,6 +292,12 @@ mod tests {
             Value::Choice(rebuild.is_some() as usize),
             Value::Num(rebuild.unwrap_or(1) as f64),
         ]
+    }
+
+    /// The settings with Poisson and the zero level as given.
+    fn with(mut v: Params, poisson: bool, level: Option<f64>) -> Params {
+        v.extend([Value::Choice(poisson as usize), Value::Choice(level.is_some() as usize), Value::Num(level.unwrap_or(0.0))]);
+        v
     }
 
     fn made(def: &SpectrumReduce, sig: &Arc<EelsSignal>, v: &Params, kept: &Slot) -> Made {
@@ -297,7 +332,7 @@ mod tests {
 
     /// What the maths finds for a region, by the same call.
     fn maths_pca(sig: &EelsSignal, region: &PcaRegion) -> Comps {
-        run_pca(sig, region, &Control::none()).unwrap()
+        run_pca(sig, region, false, None, &Control::none()).unwrap()
     }
 
     #[test]
@@ -336,7 +371,7 @@ mod tests {
     fn nmf_finds_the_count_asked_for() {
         let sig = Arc::new(signal());
         let region = PcaRegion::full(&sig);
-        let want = nmf(&sig, &region, 1, 3, crate::spectrum::limit(), &Stop::never()).unwrap();
+        let want = nmf(&sig, &region, 1, 3, true, Floor::none(), crate::spectrum::limit(), &Stop::never()).unwrap();
         let m = made(&SpectrumReduce::nmf(), &sig, &settings(3, None, None, None), &Slot::default());
         let (maps, curves) = (maps_of(&m), curves_of(&m));
         assert_eq!((maps.frames, curves.each.len(), curves.each[0].0.as_str()), (3, 3, "NMF 1"));
@@ -349,7 +384,7 @@ mod tests {
     }
 
     fn made_share(sig: &Arc<EelsSignal>) -> Vec<f64> {
-        run_nmf(sig, &PcaRegion::full(sig), 3, &Stop::never()).unwrap().share
+        run_nmf(sig, &PcaRegion::full(sig), 3, true, None, &Stop::never()).unwrap().share
     }
 
     #[test]
@@ -400,6 +435,143 @@ mod tests {
         assert!(!Arc::ptr_eq(&kept.get::<Last>().unwrap().comps, &two));
     }
 
+    /// The spectra as a matrix, positions by channels, each value as `f` makes it.
+    fn dense(sig: &EelsSignal, f: impl Fn(f64) -> f64) -> Vec<Vec<f64>> {
+        (0..sig.ny).flat_map(|y| (0..sig.nx).map(move |x| (x, y))).map(|(x, y)| sig.spectrum(x, y).unwrap().into_iter().map(&f).collect()).collect()
+    }
+
+    /// Each value divided by the square roots of its position's and its channel's totals, and those
+    /// factors.
+    fn scaled(a: &[Vec<f64>]) -> (Vec<Vec<f64>>, Vec<f64>) {
+        let p = a[0].len();
+        let rows: Vec<f64> = a.iter().map(|r| r.iter().sum::<f64>()).collect();
+        let cols: Vec<f64> = (0..p).map(|j| a.iter().map(|r| r[j]).sum::<f64>()).collect();
+        let inv = |t: f64| if t > 0.0 { 1.0 / t.sqrt() } else { 0.0 };
+        (a.iter().enumerate().map(|(i, r)| r.iter().enumerate().map(|(j, v)| v * inv(rows[i]) * inv(cols[j])).collect()).collect(), cols.iter().map(|c| inv(*c)).collect())
+    }
+
+    /// The eigenvalues of A^T A, largest first, and the first eigenvector.
+    fn eigen(a: &[Vec<f64>]) -> (Vec<f64>, Vec<f64>) {
+        let p = a[0].len();
+        let mut g = faer::Mat::<f64>::zeros(p, p);
+        for r in a {
+            for j in 0..p {
+                for k in 0..p {
+                    g[(j, k)] += r[j] * r[k];
+                }
+            }
+        }
+        let e = g.self_adjoint_eigen(faer::Side::Lower).unwrap();
+        ((0..p).rev().map(|c| e.S().column_vector()[c]).collect(), (0..p).map(|j| e.U()[(j, p - 1)]).collect())
+    }
+
+    fn cosine(a: &[f64], b: &[f64]) -> f64 {
+        let d: f64 = a.iter().zip(b).map(|(x, y)| x * y).sum();
+        d.abs() / (a.iter().map(|x| x * x).sum::<f64>() * b.iter().map(|y| y * y).sum::<f64>()).sqrt()
+    }
+
+    /// The components the box last found.
+    fn found(kept: &Slot) -> Arc<Comps> {
+        kept.get::<Last>().unwrap().comps.clone()
+    }
+
+    /// PCA's shares and first spectrum against the eigenvalues and first eigenvector of `a` (scaled
+    /// back by `back` on each channel).
+    fn pca_is(c: &Comps, a: &[Vec<f64>], back: Option<&[f64]>) {
+        let (vals, first) = eigen(a);
+        let total: f64 = vals.iter().map(|v| v.max(0.0)).sum();
+        for k in 0..3 {
+            let want = vals[k] / total;
+            assert!((c.share[k] - want).abs() < 1e-4 * want.max(1e-3), "component {k}: {} against {want}", c.share[k]);
+        }
+        let got: Vec<f64> = c.spectra[0].iter().enumerate().map(|(j, v)| *v as f64 * back.map_or(1.0, |b| b[j])).collect();
+        assert!(cosine(&got, &first) > 0.9999, "first spectrum {}", cosine(&got, &first));
+    }
+
+    /// How far `c`'s fit is from `a`, as a share of `a`'s size, each value scaled by `f` (position, channel).
+    fn misfit(c: &Comps, a: &[Vec<f64>], f: impl Fn(usize, usize) -> f64) -> f64 {
+        let (mut err, mut size) = (0f64, 0f64);
+        for (i, r) in a.iter().enumerate() {
+            for (j, v) in r.iter().enumerate() {
+                let m: f64 = (0..c.maps.len()).map(|k| c.maps[k][i] as f64 * c.spectra[k][j] as f64).sum();
+                err += ((v - m) * f(i, j)).powi(2);
+                size += (v * f(i, j)).powi(2);
+            }
+        }
+        (err / size).sqrt()
+    }
+
+    #[test]
+    fn poisson_on_and_off_give_what_the_dense_maths_gives() {
+        let sig = Arc::new(signal());
+        let a = dense(&sig, |v| v);
+        let (s, colf) = scaled(&a);
+        // PCA: not centred, of the data as it is or Poisson-weighted.
+        for poisson in [false, true] {
+            let kept = Slot::default();
+            made(&SpectrumReduce::pca(), &sig, &with(settings(3, None, None, None), poisson, None), &kept);
+            if poisson { pca_is(&found(&kept), &s, Some(&colf)) } else { pca_is(&found(&kept), &a, None) }
+        }
+        // NMF of two components of data made of three: each fits best by its own measure, the
+        // data as it is or Poisson-weighted.
+        let rows: Vec<f64> = a.iter().map(|r| r.iter().sum::<f64>()).collect();
+        let weighted = |i: usize, j: usize| colf[j] / rows[i].sqrt();
+        let fits = [false, true].map(|poisson| {
+            let kept = Slot::default();
+            made(&SpectrumReduce::nmf(), &sig, &with(settings(2, None, None, None), poisson, None), &kept);
+            let c = found(&kept);
+            (misfit(&c, &a, |_, _| 1.0), misfit(&c, &a, weighted))
+        });
+        assert!(fits[0].0 < fits[1].0 && fits[1].1 < fits[0].1, "plain {:?}, Poisson {:?}", fits[0], fits[1]);
+    }
+
+    #[test]
+    fn the_zero_level_clips_shifts_and_is_added_back_where_the_data_is_rebuilt() {
+        let sig = Arc::new(signal());
+        // The background is 10 counts: a level of 15 takes every value up to it.
+        let level = 15.0;
+        let a = dense(&sig, |v| (v - level).max(0.0));
+        let kept = Slot::default();
+        let m = made(&SpectrumReduce::pca(), &sig, &with(settings(3, None, None, Some(32)), false, Some(level)), &kept);
+        let c = found(&kept);
+        pca_is(&c, &a, None);
+        assert_eq!(c.level, level as f32);
+        // The share below it, in the notes.
+        let below = dense(&sig, |v| v).iter().flatten().filter(|v| **v < level).count();
+        let share = format!("{:.1} % of the values were below the zero level", 100.0 * below as f64 / (48 * 40) as f64);
+        assert!(below > 0 && c.notes.iter().any(|n| n.starts_with(&share)), "{:?} {share}", c.notes);
+        // Rebuilt from every component, the data comes back in counts: each value as it was, or the
+        // level where it was below it.
+        let Some(Data::SpectrumImage(r)) = &m[2] else { panic!("no spectrum image") };
+        for (x, y) in [(0, 0), (5, 3), (7, 5)] {
+            for (got, was) in r.spectrum(x, y).unwrap().iter().zip(sig.spectrum(x, y).unwrap()) {
+                assert!((got - was.max(level)).abs() < 1e-3 * was.max(1.0), "({x}, {y}): {got} against {was}");
+            }
+        }
+        // From the first: the level added to that component.
+        let m = made(&SpectrumReduce::pca(), &sig, &with(settings(3, None, None, Some(1)), false, Some(level)), &kept);
+        let Some(Data::SpectrumImage(r)) = &m[2] else { panic!("no spectrum image") };
+        let (i, (x, y)) = (21, (5, 2));
+        for (j, got) in r.spectrum(x, y).unwrap().iter().enumerate() {
+            let want = level + c.maps[0][i] as f64 * c.spectra[0][j] as f64;
+            assert!((got - want).abs() < 1e-4 * want, "{got} against {want}");
+        }
+        // NMF and Poisson PCA take the level off too: what they fit is the data less it.
+        let kept = Slot::default();
+        made(&SpectrumReduce::nmf(), &sig, &with(settings(3, None, None, None), false, Some(level)), &kept);
+        let raw = dense(&sig, |v| v);
+        let (off, on) = (misfit(&found(&kept), &a, |_, _| 1.0), misfit(&found(&kept), &raw, |_, _| 1.0));
+        assert!(off < 0.05 && on > 3.0 * off, "{off} {on}");
+        let kept = Slot::default();
+        made(&SpectrumReduce::pca(), &sig, &with(settings(3, None, None, None), true, Some(level)), &kept);
+        let (s, colf) = scaled(&a);
+        pca_is(&found(&kept), &s, Some(&colf));
+        // Another level finds the components again.
+        let before = found(&kept);
+        made(&SpectrumReduce::pca(), &sig, &with(settings(3, None, None, None), true, Some(12.0)), &kept);
+        assert!(!Arc::ptr_eq(&found(&kept), &before));
+    }
+
     #[test]
     fn the_scree_goes_out_through_the_report() {
         let sig = Arc::new(signal());
@@ -410,7 +582,7 @@ mod tests {
         let v = settings(3, None, None, None);
         let job = Job { inputs: &inputs, v: &v, wanted: &[true; 3], pass: Pass::Full, frame: 0, stop: &stop, progress: &progress, note: &note, slow: Some(&slow), channels: &crate::filters::NoChannels, kept: &Slot::default(), room: &|_| true };
         SpectrumReduce::pca().run(&job, &mut |_: Made, _: Quality| {}).unwrap();
-        let want = decompose_binned(&sig, &PcaRegion::full(&sig), 1, &crate::spectrum::SpectrumSettings { poisson: crate::spectrum::Setting::Value(true), memory_limit: crate::spectrum::limit(), ..Default::default() }, &Control::none()).unwrap();
+        let want = decompose_binned(&sig, &PcaRegion::full(&sig), 1, &crate::spectrum::SpectrumSettings { poisson: crate::spectrum::Setting::Value(false), memory_limit: crate::spectrum::limit(), ..Default::default() }, &Control::none()).unwrap();
         let s = slow.lock().unwrap();
         assert_eq!((s.used, s.scree.len()), (3, want.explained_ratio().len()));
         assert!(s.suggested >= 1);
@@ -424,10 +596,15 @@ mod tests {
         let outs = p.outputs(&Vec::new(), &[]).into_iter().map(|o| (o.name, o.kind)).collect::<Vec<_>>();
         assert_eq!(outs, [("Maps".to_string(), DataKind::Image), ("Spectra".to_string(), DataKind::Spectrum), ("Rebuilt".to_string(), DataKind::SpectrumImage)]);
         let labels = p.params(&[]).iter().map(|d| d.label).collect::<Vec<_>>();
-        assert_eq!(labels, ["Components", "In the rectangle", "Rectangle", "In the energy window", "From", "To", "Rebuild from", "First components"]);
+        assert_eq!(labels, ["Components", "In the rectangle", "Rectangle", "In the energy window", "From", "To", "Rebuild from", "First components", "Poisson", "Zero level", "Level"]);
+        // NMF is Poisson-weighted and PCA not, unless the setting says otherwise; no zero level.
+        let defaults = |d: &Arc<dyn BoxDef>| d.params(&[]).into_iter().map(|p| p.default).collect::<Vec<_>>();
+        assert_eq!((defaults(&p)[SpectrumReduce::POISSON].choice(), defaults(&n)[SpectrumReduce::POISSON].choice(), defaults(&n)[SpectrumReduce::ZERO_LEVEL].choice()), (0, 1, 0));
+        assert_eq!((p.zero_level(), SpectrumReduce::level(&with(settings(4, None, None, None), false, Some(2.5)))), (Some((SpectrumReduce::ZERO_LEVEL, SpectrumReduce::LEVEL)), Some(2.5)));
+        assert_eq!(p.summary(&with(settings(4, None, None, None), true, Some(2.5)), &[]), "4 components, Poisson, Zero level 2.5");
         assert_eq!((p.components(), n.components(), p.bar()), (Some(("maps", "spectra")), Some(("maps", "spectra")), true));
         assert_eq!(p.summary(&settings(4, None, None, None), &[]), "4 components");
-        assert_eq!(n.summary(&settings(1, Some([0.0; 4]), Some((1.0, 2.0)), None), &[]), "1 component, In the rectangle, In the energy window");
+        assert_eq!(n.summary(&settings(1, Some([0.0; 4]), Some((1.0, 2.0)), None), &[]), "1 component, In the rectangle, In the energy window, Poisson");
         assert_eq!(p.summary(&settings(4, None, None, Some(2)), &[]), "4 components, Rebuild from 2");
         assert_eq!((p.default_output(&settings(4, None, None, None)), p.default_output(&settings(4, None, None, Some(3))), p.leaves_by(&settings(4, None, None, Some(3)))), (0, 2, "rebuilt".to_string()));
         let sig = signal();

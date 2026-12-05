@@ -15,8 +15,8 @@
 //!
 //! - PCA: a randomised SVD of the data less its mean pattern (Halko, Martinsson and Tropp 2011),
 //!   with power iterations, on the column side. Of Poisson-scaled data if asked ([`run_with`]).
-//! - NMF: of the data Poisson-scaled ([`Scale`]: Keenan and Kotula 2004, as HyperSpy's
-//!   `normalize_poissonian_noise`), the scaling undone on the maps and patterns. Hierarchical
+//! - NMF: of the data Poisson-scaled unless asked not to ([`Scale`]: Keenan and Kotula 2004, as
+//!   HyperSpy's `normalize_poissonian_noise`), the scaling undone on the maps and patterns. Hierarchical
 //!   alternating least squares (HALS, Cichocki and Phan 2009), randomised (Erichson, Mendible,
 //!   Wihlborn and Kutz 2018): the scaled data is compressed onto a basis for its range found
 //!   from a random start with one power pass (four passes over the matrix, and one more for its
@@ -1729,8 +1729,13 @@ pub fn prepare(held: &Arc<Held>, bin: usize, mask: Option<&[bool]>, stop: &Stop)
 
 /// `k` components of the held data by `method`. See [`prepare`].
 pub fn reduce(held: &Arc<Held>, method: Method, k: usize, mask: Option<&[bool]>, stop: &Stop) -> Result<Reduced, String> {
+    reduce_with(held, method, k, method == Method::Nmf, mask, stop)
+}
+
+/// As [`reduce`], of the Poisson-scaled data if `poisson` (see [`run_with`]).
+pub fn reduce_with(held: &Arc<Held>, method: Method, k: usize, poisson: bool, mask: Option<&[bool]>, stop: &Stop) -> Result<Reduced, String> {
     let prep = prepare(held, 0, mask, stop)?;
-    let mut r = run(&prep, method, k, stop)?;
+    let mut r = run_with(&prep, method, k, poisson, stop)?;
     r.secs += prep.secs;
     Ok(r)
 }

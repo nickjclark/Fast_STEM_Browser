@@ -36,7 +36,7 @@ pub(crate) use comps::{item_name, kind_label, limit, rebuilt, run_nmf, whole_map
 pub use eds::EdsStreams;
 pub use zero_loss::{PLACE, Peak, Place, ZeroLoss, peak_of, search_channels, zero_loss, zero_loss_full};
 pub use nmf::{SpectrumNmf, nmf};
-pub use decompose::{ComponentAdvice, CountSource, PcaRegion, SpectrumDecomposition, binned_axis, decompose, decompose_binned};
+pub use decompose::{ComponentAdvice, CountSource, Floor, PcaRegion, SpectrumDecomposition, binned_axis, decompose, decompose_binned, decompose_floored};
 pub use fsb_pca::{Control, Setting};
 pub use fsb_pca::spectrum::SpectrumSettings;
 pub(crate) use dm::{is_spectrum as dm_is_spectrum, kinds as dm_kinds, sum_image as dm_sum_image};

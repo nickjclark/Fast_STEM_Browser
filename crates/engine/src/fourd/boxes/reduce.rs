@@ -30,6 +30,7 @@ impl FourDReduce {
     pub const REGION: usize = 1;
     pub const REBUILD: usize = 2;
     pub const REBUILD_FROM: usize = 3;
+    pub const POISSON: usize = 4;
     pub const REGIONS: &'static [&'static str] = &["Whole pattern", "Inside disc", "Outside disc"];
     /// Where Outside disc starts, in the disc's radii: the disc's own rim is bright.
     pub const OUTSIDE_FROM: f64 = 1.2;
@@ -55,6 +56,11 @@ impl FourDReduce {
     /// How many components the scan is rebuilt from, if it is.
     fn rebuild(v: &Params) -> Option<usize> {
         v.get(Self::REBUILD).is_some_and(|v| v.choice() & 1 == 1).then(|| v.get(Self::REBUILD_FROM).map_or(1.0, |v| v.num()).round().max(1.0) as usize)
+    }
+
+    /// Whether the data is Poisson-scaled first: by default for NMF, not for PCA.
+    fn poisson(&self, v: &Params) -> bool {
+        v.get(Self::POISSON).map_or(self.method == Method::Nmf, |v| v.choice() & 1 == 1)
     }
 
     /// The look of the patterns: PCA's have both signs.
@@ -106,7 +112,8 @@ struct Cell(Mutex<Contents>);
 #[derive(Default)]
 struct Contents {
     prep: Option<Arc<Prepared>>,
-    last: Option<(usize, Arc<Reduced>)>,
+    /// The count asked for, Poisson or not, and what was found.
+    last: Option<(usize, bool, Arc<Reduced>)>,
 }
 
 /// What the box keeps: a cell for the binned patterns and one for the full-size ones.
@@ -117,7 +124,7 @@ struct Last {
 
 impl Last {
     fn bytes(&self) -> u64 {
-        self.cells.iter().filter_map(|c| c.0.lock().unwrap().last.clone()).map(|(_, r)| 4 * (r.maps.iter().chain(&r.patterns).map(|m| m.len()).sum::<usize>() as u64)).sum()
+        self.cells.iter().filter_map(|c| c.0.lock().unwrap().last.clone()).map(|(_, _, r)| 4 * (r.maps.iter().chain(&r.patterns).map(|m| m.len()).sum::<usize>() as u64)).sum()
     }
 }
 
@@ -216,9 +223,10 @@ impl FourDReduce {
         // The full-size patterns are binned further only where the sums would not fit in memory.
         let bin = if full { held.bin * reduce::full_size_bin(held, k) } else { held.bin };
         let cell = &last.cells[full as usize];
+        let poisson = self.poisson(job.v);
         let have = {
             let c = cell.0.lock().unwrap();
-            c.prep.clone().filter(|p| p.made_from(held, bin, mask.as_deref())).map(|p| (p, c.last.clone().filter(|(n, _)| *n == k)))
+            c.prep.clone().filter(|p| p.made_from(held, bin, mask.as_deref())).map(|p| (p, c.last.clone().filter(|(n, s, _)| *n == k && *s == poisson)))
         };
         let (prep, reduced) = match have {
             Some((p, r)) => (p, r),
@@ -246,14 +254,14 @@ impl FourDReduce {
         // Listed whether or not it is used again now, so that the other box finds it.
         let units = prep.card().map_or(0, |(_, cols, _)| cols as u64) * (held.scan[0] * held.scan[1]) as u64;
         on_card(held.id(), cell, units);
-        if let Some((_, r)) = reduced {
+        if let Some((_, _, r)) = reduced {
             return Ok(r);
         }
         let (stop, progress, note, method) = (job.stop, job.progress, job.note, self.method);
         #[cfg(test)]
         self.searches.fetch_add(1, Ordering::Relaxed);
-        let r = Arc::new(reporting(progress, note, || reduce::run(&prep, method, k, stop)).map_err(failed)?);
-        cell.0.lock().unwrap().last = Some((k, r.clone()));
+        let r = Arc::new(reporting(progress, note, || reduce::run_with(&prep, method, k, poisson, stop)).map_err(failed)?);
+        cell.0.lock().unwrap().last = Some((k, poisson, r.clone()));
         Ok(r)
     }
 
@@ -309,6 +317,7 @@ impl BoxDef for FourDReduce {
             ParamDef { label: "Region", kind: Kind::Choice(Self::REGIONS), default: Value::Choice(0), show_if: None },
             ParamDef { label: "Rebuild from", kind: Kind::Flags(&["Rebuild from"]), default: Value::Choice(0), show_if: None },
             ParamDef { label: "First components", kind: Kind::Num { min: 1.0, max: Self::MOST as f64, log: false, int: true, unit: Unit::None }, default: Value::Num(1.0), show_if: Some((Self::REBUILD, &[1])) },
+            ParamDef { label: "Poisson", kind: Kind::Flags(&["Poisson"]), default: Value::Choice((self.method == Method::Nmf) as usize), show_if: None },
         ]
     }
     fn shapes(&self, v: &Params, inputs: &[Vec<Feed>]) -> Vec<Shape> {
@@ -361,6 +370,9 @@ impl BoxDef for FourDReduce {
     fn summary(&self, v: &Params, _: &[Vec<Feed>]) -> String {
         let k = Self::components(v);
         let mut s = format!("{k} {}, {}", if k == 1 { "component" } else { "components" }, Self::REGIONS[Self::region(v)]);
+        if self.poisson(v) {
+            s += ", Poisson";
+        }
         if let Some(n) = Self::rebuild(v) {
             s += &format!(", Rebuild from {n}");
         }
@@ -404,6 +416,11 @@ mod tests {
 
     fn settings(k: usize, region: usize, rebuild: Option<usize>) -> Params {
         vec![Value::Num(k as f64), Value::Choice(region), Value::Choice(rebuild.is_some() as usize), Value::Num(rebuild.unwrap_or(1) as f64)]
+    }
+
+    fn with_poisson(mut v: Params, on: bool) -> Params {
+        v.push(Value::Choice(on as usize));
+        v
     }
 
     type Seen = Vec<(Quality, Made)>;
@@ -535,6 +552,107 @@ mod tests {
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
+    /// The scan's matrix as it is, positions by pattern pixels, without the pixels left out; with
+    /// each value divided by the square roots of its position's and its pixel's totals if
+    /// `poisson`. Also the pixels kept, and the factors (1 where not scaled).
+    fn dense(scan: &Scan, poisson: bool) -> (Vec<Vec<f64>>, Vec<usize>, Vec<f64>, Vec<f64>) {
+        let held = &scan.held;
+        let cols: Vec<usize> = (0..held.det[0] * held.det[1]).filter(|p| !scan.left_out.as_ref().is_some_and(|m| m[*p])).collect();
+        let a: Vec<Vec<f64>> = (0..held.scan[0] * held.scan[1]).map(|i| {
+            let pat = held.pattern(i / held.scan[1], i % held.scan[1]);
+            cols.iter().map(|&j| pat[j] as f64).collect()
+        }).collect();
+        let (n, p) = (a.len(), cols.len());
+        let inv = |t: f64| if poisson && t > 0.0 { 1.0 / t.sqrt() } else if poisson { 0.0 } else { 1.0 };
+        let rows: Vec<f64> = a.iter().map(|r| inv(r.iter().sum())).collect();
+        let colf: Vec<f64> = (0..p).map(|j| inv((0..n).map(|i| a[i][j]).sum())).collect();
+        let a = a.iter().enumerate().map(|(i, r)| r.iter().enumerate().map(|(j, v)| v * rows[i] * colf[j]).collect()).collect();
+        (a, cols, rows, colf)
+    }
+
+    /// The eigenvalues of A^T A, largest first, and the first eigenvector.
+    fn eigen(a: &[Vec<f64>]) -> (Vec<f64>, Vec<f64>) {
+        let p = a[0].len();
+        let mut g = faer::Mat::<f64>::zeros(p, p);
+        for r in a {
+            for j in 0..p {
+                for k in 0..p {
+                    g[(j, k)] += r[j] * r[k];
+                }
+            }
+        }
+        let e = g.self_adjoint_eigen(faer::Side::Lower).unwrap();
+        let vals: Vec<f64> = (0..p).rev().map(|c| e.S().column_vector()[c]).collect();
+        let first = (0..p).map(|j| e.U()[(j, p - 1)]).collect();
+        (vals, first)
+    }
+
+    fn cosine(a: &[f64], b: &[f64]) -> f64 {
+        let d: f64 = a.iter().zip(b).map(|(x, y)| x * y).sum();
+        d.abs() / (a.iter().map(|x| x * x).sum::<f64>() * b.iter().map(|y| y * y).sum::<f64>()).sqrt()
+    }
+
+    /// The components the box last found.
+    fn found(kept: &Slot) -> Arc<Reduced> {
+        kept.get::<Last>().unwrap().cells[0].0.lock().unwrap().last.clone().unwrap().2
+    }
+
+    #[test]
+    fn poisson_on_and_off_give_what_the_dense_maths_gives() {
+        let path = tiny_file("poisson");
+        let scan = read_scan(&path);
+        for poisson in [false, true] {
+            // PCA: each component's share and the first pattern, against the eigenvalues of the
+            // matrix (centred when not Poisson-scaled, as the box's PCA is then).
+            let kept = Slot::default();
+            run_on(&FourDReduce::pca(), &scan, &with_poisson(settings(3, 0, None), poisson), Pass::Full, &kept, &|_| true).0.unwrap();
+            let r = found(&kept);
+            let (mut a, cols, _, colf) = dense(&scan, poisson);
+            let n = a.len();
+            if !poisson {
+                for j in 0..cols.len() {
+                    let m = a.iter().map(|r| r[j]).sum::<f64>() / n as f64;
+                    a.iter_mut().for_each(|r| r[j] -= m);
+                }
+            }
+            let (vals, first) = eigen(&a);
+            let total: f64 = vals.iter().map(|v| v.max(0.0)).sum();
+            for c in 0..2 {
+                let want = vals[c] / total;
+                assert!((r.weight[c] - want).abs() < 2e-3 * want.max(0.01), "Poisson {poisson}, component {c}: {} against {want}", r.weight[c]);
+            }
+            // The pattern in counts: scaled back by the square root of each pixel's total.
+            let got: Vec<f64> = cols.iter().zip(&colf).map(|(&j, f)| r.patterns[0][j] as f64 * f).collect();
+            assert!(cosine(&got, &first) > 0.999, "Poisson {poisson}: first pattern {}", cosine(&got, &first));
+            assert_eq!(r.mean.as_ref().unwrap().iter().all(|v| *v == 0.0), poisson);
+            // NMF: its misfit is that of the data scaled (or not) as asked, and the scan rebuilt is
+            // in counts: the sum of each map times its pattern.
+            let kept = Slot::default();
+            let (made, _) = run_on(&FourDReduce::nmf(), &scan, &with_poisson(settings(3, 0, Some(3)), poisson), Pass::Full, &kept, &|_| true);
+            let made = made.unwrap();
+            let r = found(&kept);
+            let (a, cols, rows, colf) = dense(&scan, poisson);
+            let (mut err, mut size) = (0f64, 0f64);
+            for (i, row) in a.iter().enumerate() {
+                for (jj, &j) in cols.iter().enumerate() {
+                    let m: f64 = (0..3).map(|c| r.maps[c][i] as f64 * r.patterns[c][j] as f64).sum();
+                    err += (row[jj] - m * rows[i] * colf[jj]).powi(2);
+                    size += row[jj].powi(2);
+                }
+            }
+            let want = (err / size).sqrt();
+            assert!((r.misfit.unwrap() - want).abs() < 1e-3, "Poisson {poisson}: misfit {:?} against {want}", r.misfit);
+            let Some(Data::FourD(rb)) = &made[2] else { panic!("not a scan") };
+            let (i, (y, x)) = (19, (2, 3));
+            let pat = rb.held.pattern(y, x);
+            for &j in cols.iter().take(40) {
+                let m: f32 = (0..3).map(|c| r.maps[c][i] * r.patterns[c][j]).sum();
+                assert!((pat[j] - m).abs() <= 1e-4 * m.abs().max(1.0), "rebuilt {} against {m}", pat[j]);
+            }
+        }
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
     #[test]
     fn the_matrix_and_the_components_are_kept_for_the_next_run() {
         let path = tiny_file("pcakept");
@@ -545,14 +663,14 @@ mod tests {
         let first = kept.get::<Last>().unwrap();
         let (prep, reduced) = {
             let c = first.cells[0].0.lock().unwrap();
-            (c.prep.clone().unwrap(), c.last.clone().unwrap().1)
+            (c.prep.clone().unwrap(), c.last.clone().unwrap().2)
         };
         assert!(kept.bytes() > 0);
         // Another rebuild count: the same components. Another count of them: the same matrix.
         run_on(&def, &scan, &settings(3, 0, Some(2)), Pass::Full, &kept, &|_| true).0.unwrap();
         {
             let c = first.cells[0].0.lock().unwrap();
-            assert!(Arc::ptr_eq(c.prep.as_ref().unwrap(), &prep) && Arc::ptr_eq(&c.last.as_ref().unwrap().1, &reduced));
+            assert!(Arc::ptr_eq(c.prep.as_ref().unwrap(), &prep) && Arc::ptr_eq(&c.last.as_ref().unwrap().2, &reduced));
         }
         run_on(&def, &scan, &settings(5, 0, None), Pass::Full, &kept, &|_| true).0.unwrap();
         {
@@ -610,7 +728,7 @@ mod tests {
         let data = ResultId::fresh();
         let cells: Vec<Arc<Cell>> = (0..3).map(|_| Arc::new(Cell::default())).collect();
         for c in &cells {
-            c.0.lock().unwrap().last = Some((1, Arc::new(reduce::reduce(&read_tiny(), Method::Pca, 1, None, &Stop::never()).unwrap())));
+            c.0.lock().unwrap().last = Some((1, false, Arc::new(reduce::reduce(&read_tiny(), Method::Pca, 1, None, &Stop::never()).unwrap())));
         }
         on_card(data, &cells[0], 40);
         on_card(data, &cells[1], 40);
@@ -641,10 +759,16 @@ mod tests {
         let names = p.outputs(&Vec::new(), &[]).into_iter().map(|o| (o.name, o.kind)).collect::<Vec<_>>();
         assert_eq!(names, [("Maps".to_string(), DataKind::Image), ("Patterns".to_string(), DataKind::Image), ("Rebuilt".to_string(), DataKind::FourD)]);
         let labels = p.params(&[]).iter().map(|d| d.label).collect::<Vec<_>>();
-        assert_eq!(labels, ["Components", "Region", "Rebuild from", "First components"]);
+        assert_eq!(labels, ["Components", "Region", "Rebuild from", "First components", "Poisson"]);
         assert_eq!((p.components(), n.components(), p.bar()), (Some(("maps", "patterns")), Some(("maps", "patterns")), true));
         assert_eq!(p.summary(&settings(8, 1, None), &[]), "8 components, Inside disc");
-        assert_eq!(n.summary(&settings(1, 0, Some(1)), &[]), "1 component, Whole pattern, Rebuild from 1");
+        assert_eq!(n.summary(&settings(1, 0, Some(1)), &[]), "1 component, Whole pattern, Poisson, Rebuild from 1");
+        assert_eq!(n.summary(&with_poisson(settings(1, 0, None), false), &[]), "1 component, Whole pattern");
+        assert_eq!(p.summary(&with_poisson(settings(2, 0, None), true), &[]), "2 components, Whole pattern, Poisson");
+        // NMF is Poisson-scaled and PCA not, unless the setting says otherwise; a saved box
+        // without the setting is read with its default.
+        let defaults = |d: &Arc<dyn BoxDef>| d.params(&[]).into_iter().map(|p| p.default).collect::<Vec<_>>();
+        assert_eq!((defaults(&p)[FourDReduce::POISSON].choice(), defaults(&n)[FourDReduce::POISSON].choice()), (0, 1));
         assert_eq!((p.default_output(&settings(8, 0, None)), p.default_output(&settings(8, 0, Some(3))), p.leaves_by(&settings(8, 0, Some(3)))), (0, 2, "rebuilt".to_string()));
         let feed = vec![vec![Feed { shape: Shape::FourD { scan: [8, 8], det: [16, 16], scan_step: Some((0.5, "nm".into())), det_step: Some((0.2, "mrad".into())), convergence: None, kv: None, quad: false }, v: Vec::new() }]];
         let shapes = p.shapes(&settings(5, 0, None), &feed);
@@ -749,7 +873,7 @@ mod tests {
         // Rebuild from 2 and then 1: each gives its rebuilt scan with no new search for components.
         let mut got = Vec::new();
         for n in [2, 1] {
-            graph.set(pca, settings(3, 0, Some(n)));
+            graph.set(pca, with_poisson(settings(3, 0, Some(n)), false));
             e.submit(ask(&graph, "rebuilt"));
             let r = wait(&|r| r.shown.len() == 1 && rebuilt_from(r).is_some() && r.shown[0].full);
             got.push(rebuilt_from(&r).unwrap());
@@ -761,7 +885,7 @@ mod tests {
             close(&g.images(&[det.clone()]).remove(0), &want(n).images(&[det.clone()]).remove(0));
         }
         // Another count of components waits for Run.
-        graph.set(pca, settings(4, 0, Some(1)));
+        graph.set(pca, with_poisson(settings(4, 0, Some(1)), false));
         e.submit(ask(&graph, "maps"));
         wait(&|r| r.shown.len() == 1 && matches!(r.shown[0].data, Err(Absent::NotRun)));
         assert_eq!(runs(), 1);

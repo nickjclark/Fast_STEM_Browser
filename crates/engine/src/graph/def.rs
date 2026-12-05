@@ -223,6 +223,11 @@ pub trait BoxDef: Send + Sync {
     fn edit_label(&self) -> Option<&'static str> {
         None
     }
+    /// The places of its zero level for a spectrum image, if it has one: the tick and the level,
+    /// in counts. The spectrum pane draws the level, to be dragged, while the box is in hand.
+    fn zero_level(&self) -> Option<(usize, usize)> {
+        None
+    }
     /// What to mark on the spectrum pane while the box is the one in hand: energies in eV.
     fn spectrum_marks(&self, _v: &Params) -> SpectrumMarks {
         SpectrumMarks::default()

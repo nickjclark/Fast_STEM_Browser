@@ -360,6 +360,32 @@ mod tests {
     }
 
     #[test]
+    fn pca_and_nmf_saved_before_poisson_and_the_zero_level_load_with_their_defaults() {
+        for id in ["fourd_pca", "fourd_nmf", "spectrum_pca", "spectrum_nmf"] {
+            let (mut g, _) = Graph::of_file(FileSpec::Follow);
+            let mut node = boxed(id);
+            node.v[0] = Value::Num(5.0);
+            g.add(node);
+            let mut j = Recipe::new(g).to_json(&Hooks::plain());
+            let settings = j["boxes"][1]["settings"].as_object_mut().unwrap();
+            for key in ["poisson", "zero_level", "level"] {
+                settings.remove(key);
+            }
+            let back = Recipe::from_json(&j, &Boxes::builtin(), &Hooks::plain()).unwrap();
+            let n = back.graph().nodes().iter().find(|n| matches!(&n.what, What::Box(d) if d.id() == id)).unwrap();
+            let What::Box(def) = &n.what else { unreachable!() };
+            let labels: Vec<&str> = def.params(&[]).iter().map(|d| d.label).collect();
+            let at = |l: &str| labels.iter().position(|x| *x == l).unwrap();
+            assert_eq!(n.v.len(), labels.len());
+            assert_eq!(n.v[0].num(), 5.0);
+            assert_eq!(n.v[at("Poisson")].choice(), id.ends_with("nmf") as usize, "{id}");
+            if id.starts_with("spectrum") {
+                assert_eq!((n.v[at("Zero level")].choice(), n.v[at("Level")].num()), (0, 0.0));
+            }
+        }
+    }
+
+    #[test]
     fn a_line_with_a_with_wire_comes_back() {
         let mut with = layer("blend");
         let at = with.filter.params(&info()).iter().position(|d| matches!(d.kind, Kind::Level)).unwrap();

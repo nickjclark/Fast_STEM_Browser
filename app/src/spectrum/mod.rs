@@ -10,6 +10,10 @@
 //!   the box's From and To, one step of Undo a drag, and the image follows through the engine:
 //!   a quick picture while the drag goes on, the exact one when it is let go. Wheel zooms the
 //!   energy axis; double-click shows all of it.
+//! - The zero level of a PCA or NMF box in hand, when ticked: a line across the spectrum (the
+//!   level times the spectra the curve adds up), the part below it shaded, labelled with the
+//!   share of the spectrum image's values below it; dragged up or down, it writes the box's
+//!   Level, one step of Undo a drag. While it is shown the pane shows the data, not a component.
 //!
 //! The spectrum image itself arrives with the engine's results for the picture
 //! (`graph::asking::ScanNow`); the sums are made off the window's thread (`Picks`). The window
@@ -43,6 +47,8 @@ enum PlotDrag {
     Move(f64, (f64, f64)),
     Left,
     Right,
+    /// The zero level's line.
+    Level,
 }
 
 #[derive(Default)]
@@ -129,7 +135,8 @@ impl SpecUi {
             f.sig = Arc::downgrade(&sig);
             f.pick = f.pick.filter(|r| r.x + r.w <= sig.nx && r.y + r.h <= sig.ny);
         }
-        if let Some(d) = f.picks.step(&sig, f.pick, crate::repaint(ctx)) {
+        let values = env.level_in_hand().is_some();
+        if let Some(d) = f.picks.step(&sig, f.pick, values, crate::repaint(ctx)) {
             ctx.request_repaint_after(d);
         }
     }
@@ -197,8 +204,12 @@ impl SpecUi {
             return;
         };
         let hand = env.hand();
-        // The spectrum of the component picked, when there is one; else the pointer's, the pick's or the whole image's.
-        let curve = self.component_curve(env).or_else(|| self.picks.curve(&sig, self.hover, self.pick));
+        // The spectrum of the component picked, when there is one; else the pointer's, the pick's
+        // or the whole image's. With a zero level to set, always the data.
+        let level = env.level_in_hand();
+        let curve = if level.is_some() { None } else { self.component_curve(env) }.or_else(|| self.picks.curve(&sig, self.hover, self.pick));
+        // The zero level on this curve: the level times the spectra it adds up.
+        let on_curve = level.as_ref().zip(curve.as_ref()).filter(|(_, (c, _))| c.spectra > 0).map(|((_, l), (c, _))| (*l, c.spectra as f64));
         let marks = env.layers.file_on_screen().map(|(file, _)| env.marks_on(file, &sig.energy).unwrap_or_else(|| env.layers.marks_in_hand(file))).unwrap_or_default();
         let f = &mut *self;
         let window = hand.as_ref().and_then(|(_, _, v)| window_of(v, &sig.energy));
@@ -223,6 +234,12 @@ impl SpecUi {
                     painter.line_segment([Pos2::new(x, m.plot.top()), Pos2::new(x, m.plot.bottom())], Stroke::new(1.0, p.accent));
                 }
             }
+        };
+        // Below the zero level, shaded.
+        let floor = |painter: &egui::Painter, m: &PlotMap| {
+            let Some((l, n)) = on_curve else { return };
+            let y = m.sy(l * n).clamp(m.plot.top(), m.plot.bottom());
+            painter.rect_filled(Rect::from_x_y_ranges(m.plot.x_range(), y..=m.plot.bottom()), 0.0, p.accent.gamma_multiply(0.12));
         };
         // What the box in hand marks: the stretch a background is fitted to and an edge's onset.
         let over = |painter: &egui::Painter, m: &PlotMap| {
@@ -249,6 +266,7 @@ impl SpecUi {
         };
         let map = plot::draw(ui, &p, rect, &curves, &mut state, &mut |painter: &egui::Painter, m: &PlotMap| {
             under(painter, m);
+            floor(painter, m);
             over(painter, m);
         });
         f.view = state.view;
@@ -256,6 +274,19 @@ impl SpecUi {
         let (plot, sx, ex, resp) = (map.plot, |v: f64| map.sx(v), |x: f32| map.ex(x), &map.resp);
         let painter = ui.painter_at(rect);
         let font = egui::FontId::proportional(11.0);
+        // The zero level's line and what it says.
+        let level_y = on_curve.map(|(l, n)| map.sy(l * n).clamp(plot.top(), plot.bottom()));
+        if let (Some(y), Some((l, _))) = (level_y, on_curve) {
+            painter.line_segment([Pos2::new(plot.left(), y), Pos2::new(plot.right(), y)], Stroke::new(1.5, p.accent));
+            let mut txt = format!("Zero level {}", plot::count_label(l));
+            if let Some(s) = f.picks.share_below(l) {
+                txt += &format!(" · {:.1} % below", s * 100.0);
+            }
+            let at = if y - plot.top() > 16.0 { (Pos2::new(plot.left() + 4.0, y - 2.0), egui::Align2::LEFT_BOTTOM) } else { (Pos2::new(plot.left() + 4.0, y + 2.0), egui::Align2::LEFT_TOP) };
+            painter.text(at.0, at.1, txt, font.clone(), p.accent);
+            env.layers.note_rect("spectrum_zero_level", Rect::from_x_y_ranges(plot.x_range(), y - 1.0..=y + 1.0));
+        }
+        let near_level = |y: f32| level_y.is_some_and(|ly| (y - ly).abs() <= 5.0);
         // The window's energies.
         if let Some((a, b)) = window {
             let c = e.channels_between(a, b);
@@ -279,31 +310,53 @@ impl SpecUi {
             }
         };
         if let Some(q) = resp.hover_pos() {
-            if matches!(grab(q.x), Some(PlotDrag::Left | PlotDrag::Right)) {
+            if near_level(q.y) {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+            } else if matches!(grab(q.x), Some(PlotDrag::Left | PlotDrag::Right)) {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
             }
         }
         if resp.drag_started_by(egui::PointerButton::Primary) {
             if let Some(q) = ui.input(|i| i.pointer.press_origin()) {
-                f.plot_drag = Some(grab(q.x).unwrap_or(PlotDrag::New(ex(q.x))));
+                f.plot_drag = Some(if near_level(q.y) { PlotDrag::Level } else { grab(q.x).unwrap_or(PlotDrag::New(ex(q.x))) });
             }
         }
         let mut changed = None;
+        let mut new_level = None;
         if let (Some(d), Some(q)) = (f.plot_drag, resp.interact_pointer_pos()) {
             let v = ex(q.x.clamp(plot.left(), plot.right()));
             let lo = |a: f64, b: f64| (a.min(b), a.max(b));
-            changed = Some(match (d, window) {
-                (PlotDrag::New(a), _) => lo(a, v),
-                (PlotDrag::Move(at, (a, b)), _) => (a + v - at, b + v - at),
-                (PlotDrag::Left, Some((_, b))) => lo(v, b),
-                (PlotDrag::Right, Some((a, _))) => lo(a, v),
-                (_, None) => lo(v, v),
-            });
+            changed = match (d, window) {
+                (PlotDrag::Level, _) => {
+                    // The level at the pointer, to a step finer than a pixel's.
+                    if let Some((_, n)) = on_curve {
+                        let y = q.y.clamp(plot.top(), plot.bottom());
+                        let per_pixel = ((map.ey(y - 1.0) - map.ey(y + 1.0)).abs() / 2.0 / n).max(1e-12);
+                        let step = 10f64.powf(per_pixel.log10().floor());
+                        new_level = Some((map.ey(y) / n / step).round() * step);
+                    }
+                    None
+                }
+                (PlotDrag::New(a), _) => Some(lo(a, v)),
+                (PlotDrag::Move(at, (a, b)), _) => Some((a + v - at, b + v - at)),
+                (PlotDrag::Left, Some((_, b))) => Some(lo(v, b)),
+                (PlotDrag::Right, Some((a, _))) => Some(lo(a, v)),
+                (_, None) => Some(lo(v, v)),
+            };
         }
         let released = f.plot_drag.is_some() && (resp.drag_stopped() || !ui.input(|i| i.pointer.primary_down()));
         let dragging = f.plot_drag.is_some() && !released;
         if released {
             f.plot_drag = None;
+        }
+        if let (Some(l), Some(((file, id, v, (_, at)), _))) = (new_level, &level) {
+            let mut new = v.clone();
+            new[*at] = Value::Num(l);
+            if new != *v {
+                self.tell(Event::SetBox(*file, id.0, new));
+                self.tell(Event::PaneChanged { dragging, released });
+                return;
+            }
         }
         // The change is made to the box's settings: the picture follows through the engine, and a
         // drag is one step of Undo.

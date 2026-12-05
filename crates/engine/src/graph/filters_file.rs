@@ -319,7 +319,23 @@ mod tests {
     /// versions cannot change as they can change the standard hasher. The file's own version
     /// number is left out: raising it for a new form changes no old file's graph.
     fn stable_print(r: &Recipe) -> String {
+        print_of(r.to_json(&Hooks::plain()))
+    }
+
+    /// [`stable_print`] of `r` read from the file `saved`, without the settings added to a box
+    /// since: those it lacks, read at their defaults. A setting renamed is still caught: its old
+    /// name is missing from what is read.
+    fn print_as_saved(r: &Recipe, saved: &Json) -> String {
         let mut j = r.to_json(&Hooks::plain());
+        for (b, was) in j["boxes"].as_array_mut().unwrap().iter_mut().zip(saved["boxes"].as_array().unwrap()) {
+            if let (Some(now), Some(was)) = (b.get_mut("settings").and_then(Json::as_object_mut), was.get("settings").and_then(Json::as_object)) {
+                now.retain(|k, _| was.contains_key(k));
+            }
+        }
+        print_of(j)
+    }
+
+    fn print_of(mut j: Json) -> String {
         j.as_object_mut().unwrap().remove("graph_version");
         let mut h: u64 = 0xcbf29ce484222325;
         for b in j.to_string().bytes() {
@@ -392,7 +408,7 @@ mod tests {
             let j: Json = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
             let r = read(&j).unwrap_or_else(|e| panic!("v{n}.json: {e}"));
             let kept = std::fs::read_to_string(path.with_extension("fingerprint")).unwrap();
-            assert_eq!(stable_print(&r), kept.trim(), "v{n}.json no longer loads to the graph it was: a filter's id, a setting's name or an input's or output's key has been changed; keep the old one in its old-names table");
+            assert_eq!(print_as_saved(&r, &j), kept.trim(), "v{n}.json no longer loads to the graph it was: a filter's id, a setting's name or an input's or output's key has been changed; keep the old one in its old-names table");
         }
     }
 

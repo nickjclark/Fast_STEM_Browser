@@ -26,6 +26,10 @@ pub(crate) struct PlotMap {
     /// The part of the axis shown.
     pub x0: f64,
     pub x1: f64,
+    /// The values from the bottom to the top (log10 of them on a log scale).
+    pub y0: f64,
+    pub y1: f64,
+    pub log: bool,
     pub resp: egui::Response,
 }
 
@@ -37,6 +41,16 @@ impl PlotMap {
     /// The axis value at a screen x.
     pub fn ex(&self, px: f32) -> f64 {
         self.x0 + ((px - self.plot.left()) / self.plot.width()) as f64 * (self.x1 - self.x0)
+    }
+    /// The screen y of a value.
+    pub fn sy(&self, v: f64) -> f32 {
+        let v = if self.log { v.max(1e-3).log10() } else { v };
+        self.plot.bottom() - ((v - self.y0) / (self.y1 - self.y0).max(1e-300)) as f32 * self.plot.height()
+    }
+    /// The value at a screen y.
+    pub fn ey(&self, py: f32) -> f64 {
+        let v = self.y0 + ((self.plot.bottom() - py) / self.plot.height()) as f64 * (self.y1 - self.y0);
+        if self.log { 10f64.powf(v) } else { v }
     }
 }
 
@@ -118,7 +132,7 @@ pub(crate) fn draw(ui: &mut egui::Ui, p: &Pal, rect: Rect, curves: &Curves, stat
     let sy = |v: f64| plot.bottom() - ((v - y0) / (y1 - y0)) as f32 * plot.height();
     let (xt, step) = axis::ticks(x0, x1, ((plot.width() / 80.0) as usize).max(2), Spacing::AtMost);
     let resp = ui.interact(plot, ui.scope_id().with("plot"), Sense::click_and_drag());
-    let map = PlotMap { plot, x0, x1, resp };
+    let map = PlotMap { plot, x0, x1, y0, y1, log, resp };
     under(&painter, &map);
     // Axes and their numbers.
     let grid = Stroke::new(1.0, p.line.gamma_multiply(0.5));

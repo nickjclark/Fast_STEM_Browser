@@ -4,7 +4,8 @@
 
 use std::sync::Arc;
 
-use super::{Control, EelsSignal, EnergyAxis, LossKind, PcaRegion, Rect, Setting, SpectrumError, SpectrumSettings};
+use super::decompose::Floor;
+use super::{Control, EelsSignal, EnergyAxis, LossKind, PcaRegion, Rect, Setting, SpectrumSettings};
 use crate::lanes::Lane;
 use crate::filters::Stop;
 use crate::task::Cx;
@@ -24,11 +25,13 @@ pub(crate) fn with_control<T: Send>(lane: Lane, cx: &Cx, f: impl FnOnce(&Control
     })
 }
 
-/// A curve on the spectrum pane: values on an energy axis.
+/// A curve on the spectrum pane: values on an energy axis, the sum of `spectra` spectra (0 for a
+/// component's spectrum).
 #[derive(Clone)]
 pub struct Curve {
     pub axis: EnergyAxis,
     pub v: Arc<Vec<f64>>,
+    pub spectra: usize,
 }
 
 /// Components found by PCA or NMF, over `rect` and on `energy`.
@@ -45,31 +48,41 @@ pub struct Comps {
     /// PCA: the suggested count and how far to trust it.
     pub suggested: Option<(usize, String)>,
     pub notes: Vec<String>,
+    /// The zero level taken off every value, as it is on each channel of `energy` (times the
+    /// channels added into one): added back where the data is rebuilt.
+    pub level: f32,
 }
 
 /// The most components kept for the strip and for rebuilding.
 pub const MOST_COMPS: usize = 32;
 
-/// The PCA of `region` of `s`, as components (Poisson weighting unless the data has negative
-/// values; many channels, as EDS has, binned to at most 2048).
-pub fn run_pca(s: &EelsSignal, region: &PcaRegion, ctl: &Control) -> Result<Comps, String> {
+/// What is done to the values before a decomposition: the zero level `level` taken off and what
+/// is then below zero taken as zero; without one, values below zero taken as zero where `clip`
+/// (Poisson weighting and NMF need counts that aren't negative).
+fn floor_of(level: Option<f32>, clip: bool) -> Floor {
+    Floor { level: level.unwrap_or(0.0), clip: clip || level.is_some() }
+}
+
+/// The note for `below` values taken up to the zero level (or zero) out of `all`.
+fn below_note(below: usize, all: usize, level: Option<f32>) -> Option<String> {
+    let share = 100.0 * below as f64 / all.max(1) as f64;
+    (below > 0).then(|| match level {
+        Some(_) => format!("{share:.1} % of the values were below the zero level and taken as it."),
+        None => format!("{below} values ({share:.1} %) below zero were taken as zero."),
+    })
+}
+
+/// The PCA of `region` of `s`, as components: of the Poisson-weighted data if `poisson`, with the
+/// zero level `level` taken off every value first if there is one (many channels, as EDS has,
+/// binned to at most 2048).
+pub fn run_pca(s: &EelsSignal, region: &PcaRegion, poisson: bool, level: Option<f32>, ctl: &Control) -> Result<Comps, String> {
     let bin = region.channels.len().div_ceil(2048).max(1);
-    let lim = limit();
-    let run = |poisson: bool| {
-        let settings = SpectrumSettings { poisson: Setting::Value(poisson), memory_limit: lim, ..SpectrumSettings::default() };
-        super::decompose_binned(s, region, bin, &settings, ctl)
-    };
-    let d = match run(true) {
-        Err(SpectrumError::Invalid(_)) => run(false).map(|mut d| {
-            d.notes.push("Without Poisson weighting: the data has negative values.".into());
-            d
-        }),
-        r => r,
-    }
-    .map_err(|e| e.to_string())?;
+    let settings = SpectrumSettings { poisson: Setting::Value(poisson), memory_limit: limit(), ..SpectrumSettings::default() };
+    let (d, below) = super::decompose::decompose_floored(s, region, bin, floor_of(level, poisson), &settings, ctl).map_err(|e| e.to_string())?;
     let kept = d.kept().min(MOST_COMPS);
     let scree = d.explained_ratio();
     let mut notes = d.notes.clone();
+    notes.extend(below_note(below, d.region.rect.pixels() * d.region.channels.len(), level));
     if d.bin > 1 {
         notes.push(format!("Every {} channels added into one.", d.bin));
     }
@@ -83,21 +96,25 @@ pub fn run_pca(s: &EelsSignal, region: &PcaRegion, ctl: &Control) -> Result<Comp
         scree,
         suggested: Some((d.advice.count.clamp(1, kept), d.advice.note.clone())),
         notes,
+        level: level.unwrap_or(0.0) * d.bin as f32,
     })
 }
 
-/// NMF with `k` components of `region` of `s` (many channels binned to at most 2048).
-pub(crate) fn run_nmf(s: &EelsSignal, region: &PcaRegion, k: usize, stop: &Stop) -> Result<Comps, String> {
+/// NMF with `k` components of `region` of `s`: of the Poisson-scaled data if `poisson`, with the
+/// zero level `level` taken off every value first if there is one (many channels binned to at
+/// most 2048).
+pub(crate) fn run_nmf(s: &EelsSignal, region: &PcaRegion, k: usize, poisson: bool, level: Option<f32>, stop: &Stop) -> Result<Comps, String> {
     let bin = region.channels.len().div_ceil(2048).max(1);
-    let r = super::nmf(s, region, bin, k, limit(), stop).map_err(|e| e.to_string())?;
+    let r = super::nmf(s, region, bin, k, poisson, floor_of(level, true), limit(), stop).map_err(|e| e.to_string())?;
     let mut notes = r.notes;
+    notes.extend(below_note(r.below, r.rect.pixels() * r.channels.len(), level));
     if let Some(m) = r.misfit {
         notes.push(format!("Misfit {:.2} % of the data, on the {}, {:.1} s.", m * 100.0, r.on, r.secs));
     }
     if r.bin > 1 {
         notes.push(format!("Every {} channels added into one.", r.bin));
     }
-    Ok(Comps { method: "NMF", rect: r.rect, energy: r.energy, spectra: r.spectra, maps: r.maps, share: r.share, scree: Vec::new(), suggested: None, notes })
+    Ok(Comps { method: "NMF", rect: r.rect, energy: r.energy, spectra: r.spectra, maps: r.maps, share: r.share, scree: Vec::new(), suggested: None, notes, level: level.unwrap_or(0.0) * r.bin as f32 })
 }
 
 /// What kind of spectrum image it is, as the list names it.
@@ -117,13 +134,20 @@ pub(crate) fn item_name(s: &EelsSignal) -> String {
     }
 }
 
-/// The cube rebuilt from the first `n` of `c` (made over the whole scan of `orig`).
+/// The cube rebuilt from the first `n` of `c` (made over the whole scan of `orig`), in counts:
+/// with the zero level added back to every value.
 pub(crate) fn rebuilt(orig: &EelsSignal, c: &Comps, n: usize) -> Result<EelsSignal, String> {
     if c.rect != Rect::full(orig.nx, orig.ny) {
         return Err("Only components of the whole image can be rebuilt".into());
     }
     let n = n.clamp(1, c.spectra.len());
-    orig.from_components(c.energy.clone(), c.spectra[..n].to_vec(), c.maps[..n].to_vec(), &format!("rebuilt from {n}")).map_err(|e| e.to_string())
+    let (mut spectra, mut maps) = (c.spectra[..n].to_vec(), c.maps[..n].to_vec());
+    // The level as one more component: the same on every channel, one at every position.
+    if c.level != 0.0 {
+        spectra.push(vec![c.level; c.energy.channels]);
+        maps.push(vec![1.0; orig.nx * orig.ny]);
+    }
+    orig.from_components(c.energy.clone(), spectra, maps, &format!("rebuilt from {n}")).map_err(|e| e.to_string())
 }
 
 /// A map of `rect` as an image of the whole scan, the rest at the map's lowest value.

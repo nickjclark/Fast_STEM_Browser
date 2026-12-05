@@ -296,7 +296,7 @@ fn nmf_finds_the_spectra_a_cube_is_made_of() {
     write_dm3(&p, nx, ny, ne, v);
     let f = open(&p).unwrap();
     let s = &f.signals[0];
-    let r = nmf(s, &PcaRegion::full(s), 1, 3, GB, &fsb_engine::task::Stop::never()).unwrap();
+    let r = nmf(s, &PcaRegion::full(s), 1, 3, true, Floor::none(), GB, &fsb_engine::task::Stop::never()).unwrap();
     assert_eq!((r.spectra.len(), r.maps.len(), r.bin), (3, 3, 1));
     assert!(r.spectra.iter().all(|sp| sp.len() == ne && sp.iter().all(|v| *v >= 0.0)));
     assert!(r.maps.iter().all(|m| m.len() == nx * ny && m.iter().all(|v| *v >= 0.0)));
@@ -323,9 +323,9 @@ fn nmf_finds_the_spectra_a_cube_is_made_of() {
 
     // On a rectangle and an energy range only, binned in pairs.
     let part = PcaRegion { rect: Rect { x: 2, y: 1, w: 6, h: 5 }, channels: 20..60 };
-    let r = nmf(s, &part, 2, 2, GB, &fsb_engine::task::Stop::never()).unwrap();
+    let r = nmf(s, &part, 2, 2, true, Floor::none(), GB, &fsb_engine::task::Stop::never()).unwrap();
     assert_eq!((r.maps[0].len(), r.spectra[0].len(), r.energy.channels), (30, 20, 20));
     assert_eq!(r.energy, binned_axis(&s.energy, &(20..60), 2));
     // Too little memory is refused.
-    assert!(matches!(nmf(s, &PcaRegion::full(s), 1, 3, 1000, &fsb_engine::task::Stop::never()), Err(SpectrumError::OverMemory { .. })));
+    assert!(matches!(nmf(s, &PcaRegion::full(s), 1, 3, true, Floor::none(), 1000, &fsb_engine::task::Stop::never()), Err(SpectrumError::OverMemory { .. })));
 }

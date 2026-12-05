@@ -30,7 +30,7 @@ impl SpecUi {
         let curves = c.curves.as_ref()?;
         let (name, v) = curves.each.get(c.frame)?;
         let axis = EnergyAxis { offset: curves.start, dispersion: curves.step, unit: curves.unit.clone(), channels: v.len(), calibrated: env.signal().is_none_or(|s| s.energy.calibrated) };
-        Some((Curve { axis, v: Arc::new(v.clone()) }, name.clone()))
+        Some((Curve { axis, v: Arc::new(v.clone()), spectra: 0 }, name.clone()))
     }
 
     /// Ticking In the rectangle on the PCA or NMF box that is the view's tool writes the rectangle

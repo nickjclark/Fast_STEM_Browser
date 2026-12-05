@@ -3,7 +3,8 @@
 //! runs unless the option is given. It opens a file with two spectrum images (dual EELS), picks
 //! the core-loss one and drags an energy window on its spectrum, undoes and redoes the drag, picks
 //! the low-loss one and drags its own window, then goes back: both are in use at once and each
-//! keeps its window.
+//! keeps its window. Then PCA from the Add menu, its strip and ticks, and its zero level dragged
+//! on the spectrum.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -141,6 +142,7 @@ fn dragged_to(a: &App, from: f64, to: f64) -> bool {
 fn steps() -> Vec<Act> {
     let mut all = window_steps();
     all.extend(pca_steps());
+    all.extend(level_steps());
     all.extend(plot_steps());
     all
 }
@@ -303,7 +305,7 @@ fn strip_item(k: usize) -> Pos2 {
 /// What the maths finds for the whole image: each component's map and spectrum, kept for the checks after.
 fn keep_pca(a: &App, st: &mut Store, k: usize) {
     let Some(sig) = signal(a) else { return };
-    let Ok(c) = run_pca(&sig, &PcaRegion::full(&sig), &Control::none()) else { return };
+    let Ok(c) = run_pca(&sig, &PcaRegion::full(&sig), false, None, &Control::none()) else { return };
     for i in 0..k.min(c.maps.len()) {
         st.insert(Box::leak(format!("map{i}").into_boxed_str()), c.maps[i].clone());
         st.insert(Box::leak(format!("spectrum{i}").into_boxed_str()), c.spectra[i].clone());
@@ -416,6 +418,96 @@ fn pca_steps() -> Vec<Act> {
             let (from, to) = (v[SpectrumReduce::FROM].num(), v[SpectrumReduce::TO].num());
             !from.is_nan() && from < to && from == w[EnergyWindow::FROM].num() && to == w[EnergyWindow::TO].num()
         }),
+    ]
+}
+
+// ---------------------------------------------------------------- the zero level
+
+/// The PCA box's Level, when Zero level is ticked.
+fn level(a: &App) -> Option<f64> {
+    let (pca, file) = (box_of(a, "spectrum_pca")?, a.layers.file_on_screen()?.0);
+    let v = a.layers.box_params(file, pca)?;
+    SpectrumReduce::level(&v).map(f64::from)
+}
+
+/// The screen height of the zero level's line, as last drawn.
+fn level_y() -> f32 {
+    places::get("spectrum_zero_level").map_or(f32::NAN, |r| r.center().y)
+}
+
+fn level_steps() -> Vec<Act> {
+    vec![
+        // The whole image, with a zero level.
+        Do(|a, _, _| {
+            if let Some(pca) = box_of(a, "spectrum_pca") {
+                change(a, pca, SpectrumReduce::IN_RECTANGLE, Value::Choice(0));
+                change(a, pca, SpectrumReduce::IN_WINDOW, Value::Choice(0));
+                change(a, pca, SpectrumReduce::ZERO_LEVEL, Value::Choice(1));
+            }
+        }),
+        Wait(10),
+        Settled,
+        Wait(10),
+        Check("ticking Zero level draws the level across the spectrum, at 0", |a, st| {
+            let y = level_y();
+            st.insert("level y", vec![y]);
+            level(a) == Some(0.0) && y.is_finite()
+        }),
+        Check("the share of values below it is the engine's", |a, _| {
+            let Some(sig) = signal(a) else { return false };
+            let Ok(all) = sp::picks::sorted_values(&sig, sp::picks::MOST_VALUES, || false) else { return false };
+            let want = all.partition_point(|v| *v < 0.0) as f64 / all.len() as f64;
+            a.spec.picks.share_below(0.0) == Some(want)
+        }),
+        // Dragged up: the box's Level follows; one Undo takes the drag back.
+        Do(|_, _, ev| {
+            let (r, y) = (places::get("4d_pattern").unwrap_or(egui::Rect::ZERO), level_y() - 2.0);
+            let x = r.center().x;
+            ev.extend(drag_events(Pos2::new(x, y), Pos2::new(x, y - 60.0), 12));
+        }),
+        Wait(10),
+        Settled,
+        Wait(5),
+        Check("dragging the line up sets the box's Level, and the line is where it was let go", |a, st| {
+            let was = st.get("level y").and_then(|v| v.first().copied()).unwrap_or(f32::NAN);
+            let now = level_y();
+            st.insert("level", vec![level(a).unwrap_or(f64::NAN) as f32]);
+            level(a).is_some_and(|l| l > 0.0) && (now - (was - 62.0)).abs() <= 3.0
+        }),
+        Events(key(egui::Key::Z, true)),
+        Wait(12),
+        Settled,
+        Check("one Undo takes the level back to 0", |a, _| level(a) == Some(0.0)),
+        Events(key(egui::Key::Y, true)),
+        Wait(12),
+        Settled,
+        Check("and Redo puts the drag back", |a, st| {
+            let want = st.get("level").and_then(|v| v.first().copied()).unwrap_or(f32::NAN);
+            level(a).is_some_and(|l| l as f32 == want)
+        }),
+        // Run: the components are the engine's for the data less the level.
+        Do(|a, st, ev| {
+            places::forget("spectrum_zero_level");
+            let (Some(sig), Some(l)) = (signal(a), level(a)) else { return };
+            if let Ok(c) = run_pca(&sig, &PcaRegion::full(&sig), false, Some(l as f32), &Control::none()) {
+                for i in 0..3.min(c.maps.len()) {
+                    st.insert(Box::leak(format!("level map{i}").into_boxed_str()), c.maps[i].clone());
+                }
+            }
+            ev.extend(click_events_stay(run_button(a)));
+        }),
+        Wait(20),
+        Settled,
+        Wait(40),
+        Settled,
+        Wait(40),
+        Settled,
+        Check("Run with the zero level gives the engine's maps for the data less the level", |a, st| {
+            let Some(c) = a.layers.comp_now() else { return false };
+            c.maps.len() == 3 && (0..3).all(|i| matches!((&c.maps[i], stored(st, "level map", i)), (Some(m), Some(w)) if near(&m.data, w)))
+        }),
+        // The line is drawn only over the data's curve, not a component's.
+        Check("with Zero level ticked the spectrum pane goes on showing the data, with the line", |a, _| a.spectrum_component_shown().is_some() && level_y().is_finite()),
     ]
 }
 

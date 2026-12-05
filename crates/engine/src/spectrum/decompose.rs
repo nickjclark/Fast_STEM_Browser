@@ -1,6 +1,7 @@
 //! PCA of a spectrum image or a region of one, through the existing `fsb_pca` code.
 
 use std::ops::Range;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use fsb_pca::decomp::RowSource;
 use fsb_pca::spectrum::{self, SpectrumPca, SpectrumSettings};
@@ -23,12 +24,51 @@ impl PcaRegion {
     }
 }
 
-/// Spectra of a region, read from the file in scan order, `bin` channels added into one.
+/// What is done to every value of a cube before it is decomposed: `level` taken off, and, if
+/// `clip`, what is then below zero taken as zero. The default leaves the values as they are.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Floor {
+    pub level: f32,
+    pub clip: bool,
+}
+
+impl Floor {
+    /// Nothing done to the values.
+    pub fn none() -> Floor {
+        Floor::default()
+    }
+
+    /// The value as it is decomposed.
+    pub fn apply(&self, v: f32) -> f32 {
+        let v = v - self.level;
+        if self.clip { v.max(0.0) } else { v }
+    }
+}
+
+/// Spectra of a region, read from the file in scan order, `bin` channels added into one, each
+/// value with `floor` applied first.
 pub(super) struct RegionRows<'a> {
     pub signal: &'a EelsSignal,
     pub rect: Rect,
     pub channels: Range<usize>,
     pub bin: usize,
+    pub floor: Floor,
+    /// The values `floor` took up to zero, each counted once however often its spectrum is read.
+    pub below: AtomicUsize,
+    /// Which positions of the region have been counted.
+    pub counted: Vec<AtomicBool>,
+}
+
+impl<'a> RegionRows<'a> {
+    pub fn new(signal: &'a EelsSignal, rect: Rect, channels: Range<usize>, bin: usize, floor: Floor) -> Self {
+        let counted = if floor.clip { (0..rect.pixels()).map(|_| AtomicBool::new(false)).collect() } else { Vec::new() };
+        RegionRows { signal, rect, channels, bin, floor, below: AtomicUsize::new(0), counted }
+    }
+
+    /// How many values were taken up to zero.
+    pub fn below(&self) -> usize {
+        self.below.load(Ordering::Relaxed)
+    }
 }
 
 impl RowSource for RegionRows<'_> {
@@ -65,11 +105,19 @@ impl RegionRows<'_> {
         store.read(self.rect.y + row, self.rect.x + col, take, &mut buf)?;
         let mut one = vec![0.0f32; nc * self.bin];
         let a = self.channels.start * b;
-        for (o, sp) in out.chunks_exact_mut(nc).zip(buf.chunks_exact(sb)) {
+        let plain = self.floor == Floor::none();
+        for (s, (o, sp)) in out.chunks_exact_mut(nc).zip(buf.chunks_exact(sb)).enumerate() {
+            to_f32(self.signal.px, &sp[a..a + nc * self.bin * b], &mut one);
+            if !plain {
+                let i = row * self.rect.w + col + s;
+                if self.floor.clip && !self.counted[i].swap(true, Ordering::Relaxed) {
+                    self.below.fetch_add(one.iter().filter(|v| **v < self.floor.level).count(), Ordering::Relaxed);
+                }
+                one.iter_mut().for_each(|v| *v = self.floor.apply(*v));
+            }
             if self.bin == 1 {
-                to_f32(self.signal.px, &sp[a..a + nc * b], o);
+                o.copy_from_slice(&one);
             } else {
-                to_f32(self.signal.px, &sp[a..a + nc * self.bin * b], &mut one);
                 for (v, g) in o.iter_mut().zip(one.chunks_exact(self.bin)) {
                     *v = g.iter().sum();
                 }
@@ -151,6 +199,12 @@ pub fn decompose(signal: &EelsSignal, region: &PcaRegion, settings: &SpectrumSet
 /// cut to a whole number of bins). For many channels, such as the 4096 of EDS, it makes the PCA
 /// much quicker.
 pub fn decompose_binned(signal: &EelsSignal, region: &PcaRegion, bin: usize, settings: &SpectrumSettings, ctl: &Control) -> Result<SpectrumDecomposition> {
+    decompose_floored(signal, region, bin, Floor::none(), settings, ctl).map(|d| d.0)
+}
+
+/// As [`decompose_binned`], with `floor` applied to every value before the channels are added;
+/// with how many values it took up to zero.
+pub fn decompose_floored(signal: &EelsSignal, region: &PcaRegion, bin: usize, floor: Floor, settings: &SpectrumSettings, ctl: &Control) -> Result<(SpectrumDecomposition, usize)> {
     region.rect.check(signal.nx, signal.ny)?;
     signal.check_channels(&region.channels)?;
     let bin = bin.max(1);
@@ -160,7 +214,7 @@ pub fn decompose_binned(signal: &EelsSignal, region: &PcaRegion, bin: usize, set
     if region.rect.pixels() < 2 || region.channels.len() / bin < 2 {
         return Err(E::Invalid("PCA needs at least 2 spectra of at least 2 channels".into()));
     }
-    let src = RegionRows { signal, rect: region.rect, channels: region.channels.clone(), bin };
+    let src = RegionRows::new(signal, region.rect, region.channels.clone(), bin, floor);
     let pca = spectrum::fit(&src, region.rect.w, region.rect.h, settings, ctl)?;
     let mut notes = Vec::new();
     if !pca.decomposition.exact {
@@ -173,7 +227,7 @@ pub fn decompose_binned(signal: &EelsSignal, region: &PcaRegion, bin: usize, set
         notes.push(format!("{} scan rows of this cube were never recorded and count as empty spectra.", signal.missing_rows));
     }
     let advice = advice(&pca);
-    Ok(SpectrumDecomposition { region: region.clone(), bin, energy: binned_axis(&signal.energy, &region.channels, bin), pca, advice, notes })
+    Ok((SpectrumDecomposition { region: region.clone(), bin, energy: binned_axis(&signal.energy, &region.channels, bin), pca, advice, notes }, src.below()))
 }
 
 /// The energy axis of `channels` with every `bin` added into one, each bin at its middle.

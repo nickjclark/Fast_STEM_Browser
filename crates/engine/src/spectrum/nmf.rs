@@ -4,7 +4,7 @@
 //! region are read into memory as that (each channel a run over the scan), binned along energy if
 //! the region doesn't fit the memory limit otherwise, and handed to `fourd::reduce`, which runs
 //! on the graphics card when there is one. NMF needs counts that aren't negative: values below
-//! zero are taken as zero, and the result says so.
+//! zero (after the zero level is taken off) are taken as zero, and the result says how many.
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -12,7 +12,7 @@ use std::sync::Arc;
 use fsb_pca::decomp::RowSource;
 use rayon::prelude::*;
 
-use super::decompose::{PcaRegion, RegionRows, binned_axis};
+use super::decompose::{Floor, PcaRegion, RegionRows, binned_axis};
 use super::velox::EelsSignal;
 use super::{EnergyAxis, Rect, Result, SpectrumError as E};
 use crate::fourd::reduce::{self, Method};
@@ -38,11 +38,16 @@ pub struct SpectrumNmf {
     pub on: String,
     pub secs: f64,
     pub notes: Vec<String>,
+    /// How many values were below the zero level (zero without one), taken as it.
+    pub below: usize,
 }
 
 /// NMF with `k` components of `region`, with every `bin` channels added into one (more if the
-/// region's spectra don't fit in `memory_limit` otherwise: twice their size is needed).
-pub fn nmf(signal: &EelsSignal, region: &PcaRegion, bin: usize, k: usize, memory_limit: usize, stop: &Stop) -> Result<SpectrumNmf> {
+/// region's spectra don't fit in `memory_limit` otherwise: twice their size is needed); of the
+/// Poisson-scaled data if `poisson`. Each value has `floor` taken off first, and what is then
+/// below zero is taken as zero.
+#[allow(clippy::too_many_arguments)]
+pub fn nmf(signal: &EelsSignal, region: &PcaRegion, bin: usize, k: usize, poisson: bool, floor: Floor, memory_limit: usize, stop: &Stop) -> Result<SpectrumNmf> {
     let t0 = std::time::Instant::now();
     region.rect.check(signal.nx, signal.ny)?;
     signal.check_channels(&region.channels)?;
@@ -67,7 +72,7 @@ pub fn nmf(signal: &EelsSignal, region: &PcaRegion, bin: usize, k: usize, memory
         notes.push(format!("Every {bin} channels added into one, to fit the memory limit."));
     }
     // The spectra, one after another, then turned to one run over the region per channel.
-    let src = RegionRows { signal, rect: region.rect, channels: channels.clone(), bin };
+    let src = RegionRows::new(signal, region.rect, channels.clone(), bin, Floor { clip: true, ..floor });
     let mut rows = vec![0f32; n * nb];
     let block = (1usize << 22) / nb.max(1);
     for start in (0..n).step_by(block.max(1)) {
@@ -75,7 +80,6 @@ pub fn nmf(signal: &EelsSignal, region: &PcaRegion, bin: usize, k: usize, memory
         let m = block.max(1).min(n - start);
         src.read(start, &mut rows[start * nb..(start + m) * nb]).map_err(E::Unreadable)?;
     }
-    let negative = rows.par_iter().filter(|v| **v < 0.0).count();
     let mut data = vec![0f32; n * nb];
     data.par_chunks_mut(n).enumerate().for_each(|(c, run)| {
         for (i, v) in run.iter_mut().enumerate() {
@@ -83,11 +87,8 @@ pub fn nmf(signal: &EelsSignal, region: &PcaRegion, bin: usize, k: usize, memory
         }
     });
     drop(rows);
-    if negative > 0 {
-        notes.push(format!("{negative} values below zero were taken as zero: NMF needs counts that aren't negative."));
-    }
     let held = Arc::new(Held::from_f32([region.rect.h, region.rect.w], [1, nb], data));
-    let r = reduce::reduce(&held, Method::Nmf, k.max(1), None, stop).map_err(|e| if e == "stopped" { E::Cancelled } else { E::Invalid(e) })?;
+    let r = reduce::reduce_with(&held, Method::Nmf, k.max(1), poisson, None, stop).map_err(|e| if e == "stopped" { E::Cancelled } else { E::Invalid(e) })?;
     if r.det != [1, nb] {
         return Err(E::Invalid("NMF binned the channels unexpectedly".into()));
     }
@@ -103,5 +104,6 @@ pub fn nmf(signal: &EelsSignal, region: &PcaRegion, bin: usize, k: usize, memory
         on: r.on,
         secs: t0.elapsed().as_secs_f64(),
         notes,
+        below: src.below(),
     })
 }

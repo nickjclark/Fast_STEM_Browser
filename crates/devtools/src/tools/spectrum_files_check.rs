@@ -84,7 +84,7 @@ fn check(out: &Path, path: &Path, k: usize, s: &EelsSignal, open_s: f64) -> serd
         let quarter = PcaRegion { rect: Rect { x: s.nx / 4, y: s.ny / 4, w: (s.nx / 2).max(2), h: (s.ny / 2).max(2) }, channels: s.ne / 4..s.ne * 3 / 4 };
         for (what, region) in [("whole", PcaRegion::full(s)), ("quarter", quarter)] {
             let t = Instant::now();
-            match nmf(s, &region, bin, 4, 4 << 30, &stop) {
+            match nmf(s, &region, bin, 4, true, Floor::none(), 4 << 30, &stop) {
                 Ok(r) => println!(
                     "  NMF 4 ({what}, bin {}): {:.2} s on the {}, misfit {:.3} %, shares {:?}",
                     r.bin,
