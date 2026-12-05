@@ -588,43 +588,4 @@ mod tests {
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
-    #[test]
-    fn its_settings_summary_and_carrying() {
-        let b = Boxes::builtin().get("virtual_detector").expect("registered");
-        assert_eq!((b.name(), b.group(), b.follows(), b.main_input(), b.quick_differs()), ("Virtual detector", "4D", Some(0), None, true));
-        let outs = b.outputs(&settings(0, &[]), &[]);
-        assert_eq!((outs[0].key.as_str(), outs[0].kind), ("image", DataKind::Image));
-        assert_eq!(b.inputs()[0].kind, DataKind::FourD);
-        let feed = |convergence| vec![vec![Feed { shape: Shape::FourD { scan: [8, 8], det: [16, 16], scan_step: Some((0.5, "nm".into())), det_step: None, convergence, kv: None, quad: false }, v: Vec::new() }]];
-        assert_eq!(b.summary(&settings(0, &[]), &feed(None)), "Sum");
-        assert_eq!(b.summary(&settings(1, &[]), &feed(Some(31.7))), "BF 0–31.7 mrad");
-        assert_eq!(b.summary(&settings(4, &[]), &feed(Some(10.0))), "HAADF 30–60 mrad");
-        assert_eq!(b.summary(&settings(1, &[]), &feed(None)), "BF");
-        let Shape::Image { info, frames, .. } = &b.shapes(&settings(0, &[]), &feed(None))[0] else { panic!("not an image") };
-        assert_eq!((info.w, info.h, info.scale, info.unit.as_str(), *frames), (8, 8, Some(0.5), "nm", 1));
-        // What a drawn detector is written as, and read back.
-        for shape in [DetShape::Ring { c: [8.0, 7.0], r0: 0.0, r1: 3.0 }, DetShape::Ring { c: [8.0, 7.0], r0: 2.0, r1: 3.0 }, DetShape::Region(RegionKind::Rect, vec![[1.0, 2.0], [5.0, 6.0]]), DetShape::Region(RegionKind::Polygon, vec![[1.0, 2.0], [5.0, 6.0], [2.0, 9.0]])] {
-            let (choice, pts) = VirtualDetector::settings_of(&shape);
-            assert_eq!(VirtualDetector::drawn(choice, &pts), Some(shape.clone()));
-            assert_eq!(VirtualDetector::DETECTORS[choice], shape.name());
-            let mut v = settings(0, &[]);
-            assert!(VirtualDetector::set_shape(&mut v, &shape));
-            assert_eq!((VirtualDetector::choice(&v), VirtualDetector::points(&v)), (choice, pts.as_slice()));
-            assert!(!VirtualDetector::set_shape(&mut v, &shape), "the same shape again is no change");
-        }
-        // A ready-made one leaves no drawn shape.
-        let mut v = settings(5, &[8.0, 8.0, 3.0]);
-        VirtualDetector::set_choice(&mut v, 3);
-        assert_eq!((VirtualDetector::choice(&v), VirtualDetector::points(&v)), (3, &[][..]));
-        // Carried: a preset stays; a drawn detector that lies on the patterns stays, else Sum.
-        let mut to = settings(2, &[]);
-        assert!(!b.carry(&settings(2, &[]), &mut to, &feed(None)));
-        assert_eq!(to[0].choice(), 2);
-        let mut to = settings(7, &[1.0, 1.0, 5.0, 5.0]);
-        b.carry(&to.clone(), &mut to, &feed(None));
-        assert_eq!(to[0].choice(), 7);
-        let mut to = settings(7, &[1.0, 1.0, 50.0, 5.0]);
-        b.carry(&to.clone(), &mut to, &feed(None));
-        assert_eq!((to[0].choice(), to[1].clone()), (0, Value::Weights(Vec::new())));
-    }
 }

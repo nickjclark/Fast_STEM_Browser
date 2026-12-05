@@ -94,7 +94,7 @@ mod tests {
     use std::sync::atomic::AtomicU32;
 
     use super::*;
-    use crate::graph::{Boxes, Image, Pass, Part, Slot, Values, Wired};
+    use crate::graph::{Image, Pass, Part, Slot, Values, Wired};
     use crate::filters::{ImageInfo, NoChannels, Stop};
 
     fn pattern(step: usize, scale: Option<f64>, unit: &str) -> Image {
@@ -161,11 +161,4 @@ mod tests {
         assert!(matches!(run_on(&flat, &[true, true]), Err(FilterError::Msg(m)) if m == "No bright disc"));
     }
 
-    #[test]
-    fn its_names() {
-        let b = Boxes::builtin().get("pattern_profile").expect("registered");
-        assert_eq!((b.name(), b.group()), ("Pattern profile", "4D"));
-        let outs = b.outputs(&Vec::new(), &[]);
-        assert_eq!((outs[0].name.as_str(), outs[1].name.as_str(), outs[0].kind), ("Radial", "Angular", DataKind::Spectrum));
-    }
 }

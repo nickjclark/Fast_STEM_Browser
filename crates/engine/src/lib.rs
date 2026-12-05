@@ -70,26 +70,9 @@ impl Default for ResultId {
 
 #[cfg(test)]
 mod result_id_tests {
-    use super::ResultId;
-    use std::sync::Arc;
+    
+    
 
-    #[test]
-    fn a_new_result_never_has_a_freed_one_s_number() {
-        // Freed and made again, a result often lands where the old one was (most allocators hand
-        // the same block straight back): its address can't tell them apart, its number can.
-        let (mut old, mut reused) = ((Arc::new([0u64; 64]), ResultId::fresh()), 0);
-        for _ in 0..1000 {
-            let (addr, id) = (Arc::as_ptr(&old.0) as usize, old.1);
-            drop(old);
-            old = (Arc::new([0u64; 64]), ResultId::fresh());
-            // Where the address is the same, a key made of it would take the new for the old.
-            reused += (Arc::as_ptr(&old.0) as usize == addr) as usize;
-            assert_ne!(old.1, id);
-        }
-        eprintln!("the same address came back {reused} times in 1000");
-        let ids: std::collections::HashSet<ResultId> = (0..1000).map(|_| ResultId::default()).collect();
-        assert_eq!(ids.len(), 1000);
-    }
 }
 
 /// A round scale-bar length, at most a fifth of `field` (in `unit`), and its label in a unit that

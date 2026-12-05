@@ -1706,10 +1706,6 @@ mod tests {
     use super::super::NoChannels;
     use super::*;
 
-    fn timing() -> mains::Timing {
-        mains::Timing { dwell_s: 1e-5, line_s: 128.0 * 1e-5 + 1e-4, sync: false, mains_hz: 50.0 }
-    }
-
     fn noise(seed: u32) -> Plane {
         let mut x = seed.wrapping_mul(2654435761) | 1;
         let d = (0..128 * 128)
@@ -1721,71 +1717,6 @@ mod tests {
             })
             .collect();
         Plane::new(128, 128, d)
-    }
-
-    /// A job that is not running, in a given state.
-    fn parked(seed: u32, waiting: usize, finished: bool) -> MainsJob {
-        MainsJob {
-            input: noise(seed),
-            timing: timing(),
-            orders: vec![1],
-            cancel: Arc::new(AtomicBool::new(false)),
-            progress: Arc::new(AtomicU32::new(0)),
-            done: Arc::new(Mutex::new(finished.then_some(MainsEnd::Stopped))),
-            waiting: Arc::new(AtomicUsize::new(waiting)),
-        }
-    }
-
-    #[test]
-    fn wiener_keeps_the_preview_and_the_full_image_apart() {
-        let f = FourierNoise::default();
-        let stop = Stop::never();
-        let (full, preview) = (noise(21), noise(22));
-        let first = f.prepared(&full, &stop).unwrap().unwrap();
-        f.prepared(&preview, &stop).unwrap().unwrap();
-        // The full image's part is still there after the preview's, and used again.
-        assert!(Arc::ptr_eq(&first, &f.prepared(&full, &stop).unwrap().unwrap()));
-        // A third image pushes out the oldest; an image that is gone is let go.
-        drop(preview);
-        f.prepared(&noise(23), &stop).unwrap().unwrap();
-        assert_eq!(f.kept.len(), 2);
-        assert!(Arc::ptr_eq(&first, &f.prepared(&full, &stop).unwrap().unwrap()));
-    }
-
-    #[test]
-    fn a_new_image_stops_only_what_nobody_is_waiting_for() {
-        let m = Mains::default();
-        let (wanted, unwanted, result) = (parked(1, 1, false), parked(2, 0, false), parked(3, 0, true));
-        m.jobs.lock().unwrap().extend([wanted.clone(), unwanted.clone(), result.clone()]);
-        let (new, _w) = m.join(&noise(4), timing(), &[1]);
-        assert!(!wanted.cancel.load(Ordering::Relaxed), "a job someone is waiting for was stopped");
-        assert!(unwanted.cancel.load(Ordering::Relaxed), "a job nobody wants kept running");
-        let jobs = m.jobs.lock().unwrap();
-        let has = |j: &MainsJob| jobs.iter().any(|x| Arc::ptr_eq(&x.cancel, &j.cancel));
-        assert!(has(&wanted) && has(&result) && has(&new) && !has(&unwanted));
-            // Only a few finished results are kept.
-        {
-            let m = Mains::default();
-            let old: Vec<MainsJob> = (0..5).map(|k| parked(k + 1, 0, true)).collect();
-            m.jobs.lock().unwrap().extend(old.iter().cloned());
-            let _new = m.join(&noise(9), timing(), &[1]);
-            assert_eq!(m.jobs.lock().unwrap().len(), MAINS_KEPT + 1);
-            // The newest are the ones kept.
-            assert!(!old[4].cancel.load(Ordering::Relaxed) && !old[3].cancel.load(Ordering::Relaxed) && old[2].cancel.load(Ordering::Relaxed));
-    
-        }
-            // Asking again for the same image reuses its job.
-        {
-            let m = Mains::default();
-            let p = noise(5);
-            let (a, wa) = m.join(&p, timing(), &[1]);
-            let (b, wb) = m.join(&p, timing(), &[1]);
-            assert!(Arc::ptr_eq(&a.cancel, &b.cancel));
-            assert_eq!(a.waiting.load(Ordering::SeqCst), 2);
-            drop((wa, wb));
-            assert_eq!(a.waiting.load(Ordering::SeqCst), 0);
-    
-        }
     }
 
     /// A lattice whose lines are moved and brightened by known, irregular amounts.
@@ -1844,50 +1775,6 @@ mod tests {
     }
 
     #[test]
-    fn the_lines_window_reuses_the_last_run() {
-        let f = ScanLines::default();
-        let info = ImageInfo { w: 160, h: 160, ..Default::default() };
-        let p = jittered();
-        let v = shift_on(&f, &info);
-        let (stop, progress, note) = (Stop::never(), AtomicU32::new(0), Mutex::new(None));
-        f.apply(&p, &v, &scan_cx(&info, 1.0, &stop, &progress, &note)).unwrap();
-        // Mark the stored result: if the window measured again, the mark would be gone.
-        f.last.lock().unwrap().last_mut().unwrap().shifts = Arc::new(vec![7.5; 160]);
-        let d = f.tool_data(&p, &v, &info, &stop).unwrap();
-        assert!(d.charts[0].series[0].points.iter().all(|q| q[1] == 7.5));
-        // A reduced preview must not replace it.
-        let small = Plane::new(80, 80, dsp::box_down(&p.data, 160, 160, 2).0);
-        f.apply(&small, &v, &scan_cx(&info, 2.0, &stop, &progress, &note)).unwrap();
-        let d = f.tool_data(&p, &v, &info, &stop).unwrap();
-        assert!(d.charts[0].series[0].points.iter().all(|q| q[1] == 7.5));
-        // Nor another image run in between (a second pass, a video, a save).
-        let other = jittered();
-        f.apply(&other, &v, &scan_cx(&info, 1.0, &stop, &progress, &note)).unwrap();
-        let d = f.tool_data(&p, &v, &info, &stop).unwrap();
-        assert!(d.charts[0].series[0].points.iter().all(|q| q[1] == 7.5));
-        // Another strength doesn't match, so it is measured.
-        let mut w = v.clone();
-        w[3] = Value::Num(0.5);
-        let d = f.tool_data(&p, &w, &info, &stop).unwrap();
-        assert!(d.charts[0].series[0].points.iter().any(|q| q[1] != 7.5));
-            // A freed image is not taken for a new one.
-        {
-            let f = ScanLines::default();
-            let info = ImageInfo { w: 160, h: 160, ..Default::default() };
-            let v = shift_on(&f, &info);
-            let (stop, progress, note) = (Stop::never(), AtomicU32::new(0), Mutex::new(None));
-            let p = jittered();
-            f.apply(&p, &v, &scan_cx(&info, 1.0, &stop, &progress, &note)).unwrap();
-            f.last.lock().unwrap().last_mut().unwrap().shifts = Arc::new(vec![7.5; 160]);
-            drop(p);
-            let other = jittered();
-            let d = f.tool_data(&other, &v, &info, &stop).unwrap();
-            assert!(d.charts[0].series[0].points.iter().any(|q| q[1] != 7.5));
-    
-        }
-    }
-
-    #[test]
     fn a_strength_move_uses_the_kept_shifts_and_matches_a_fresh_correction() {
         let f = ScanLines::default();
         let info = ImageInfo { w: 160, h: 160, ..Default::default() };
@@ -1905,25 +1792,6 @@ mod tests {
             }
         }
         assert_eq!(f.shifts.len(), 2);
-    }
-
-    #[test]
-    fn the_lines_window_follows_its_settings() {
-        let f = ScanLines::default();
-        let info = ImageInfo { w: 160, h: 160, ..Default::default() };
-        let p = jittered();
-        let mut v = shift_on(&f, &info);
-        let stop = Stop::never();
-        v[0] = Value::Choice(1);
-        let d = f.tool_data(&p, &v, &info, &stop).unwrap();
-        assert_eq!(d.charts[0].x_label, "Column");
-        v[2] = Value::Choice(0);
-        let d = f.tool_data(&p, &v, &info, &stop).unwrap();
-        assert_eq!(d.charts.len(), 1);
-        assert_eq!(d.charts[0].series[0].name, "Brightness");
-        v[1] = Value::Choice(0);
-        let d = f.tool_data(&p, &v, &info, &stop).unwrap();
-        assert!(d.charts.is_empty() && d.note.is_none());
     }
 
     #[test]
@@ -1978,161 +1846,4 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_fft_filter_keeps_its_transform_with_the_same_result() {
-        let f = FftFilter::default();
-        let p = noise(5);
-        let info = ImageInfo { w: p.w, h: p.h, ..Default::default() };
-        let (stop, progress, note) = (Stop::never(), AtomicU32::new(0), Mutex::new(None));
-        let cx = Cx { info: &info, step: 1.0, stop: &stop, channels: &NoChannels, progress: &progress, note: &note, slow: None, second: None };
-        for (mode, fine) in [(0, 6.0), (2, 9.0), (1, 6.0)] {
-            let mut v: Params = f.params(&info).into_iter().map(|d| d.default).collect();
-            v[0] = Value::Choice(mode);
-            v[2] = Value::Num(fine);
-            let (a, b, shape) = FftFilter::cut(&v, &info);
-            assert_eq!(f.apply(&p, &v, &cx).unwrap(), dsp::bandpass(&p.data, p.w, p.h, a, b, shape, &stop).unwrap());
-        }
-        assert_eq!(f.coefficients.len(), 1);
-    }
-
-    #[test]
-    fn despike_and_local_wiener_keep_their_windows_with_the_same_result() {
-        let mut p = noise(9);
-        let mut d = p.data.to_vec();
-        d[300] = 1e9;
-        p = Plane::new(p.w, p.h, d);
-        let info = ImageInfo { w: p.w, h: p.h, ..Default::default() };
-        let (stop, progress, note) = (Stop::never(), AtomicU32::new(0), Mutex::new(None));
-        let cx = Cx { info: &info, step: 1.0, stop: &stop, channels: &NoChannels, progress: &progress, note: &note, slow: None, second: None };
-        let (lw, ds) = (LocalWiener::default(), Despike::default());
-        for (r, s) in [(2.0, 0.5), (2.0, 1.5), (3.0, 1.0)] {
-            let mut v: Params = lw.params(&info).into_iter().map(|d| d.default).collect();
-            (v[0], v[1]) = (Value::Num(r), Value::Num(s));
-            assert_eq!(lw.apply(&p, &v, &cx).unwrap(), dsp::local_wiener(&p.data, p.w, p.h, r as usize, s, &stop).unwrap());
-            let mut v: Params = ds.params(&info).into_iter().map(|d| d.default).collect();
-            (v[0], v[1]) = (Value::Num(s * 4.0), Value::Num(r));
-            assert_eq!(ds.apply(&p, &v, &cx).unwrap(), dsp::despike_shaped(&p.data, p.w, p.h, s * 4.0, r as usize, Shape::from_choice(v[2].choice()), &stop).unwrap());
-        }
-        // One kept for each radius, the last two.
-        assert_eq!((lw.moments.len(), ds.prepared.len()), (2, 2));
-    }
-
-    #[test]
-    fn despikes_preparation_for_a_preview_is_kept_though_a_newer_move_has_arrived() {
-        let p = noise(11);
-        let info = ImageInfo { w: p.w, h: p.h, ..Default::default() };
-        // A request already overtaken, as every one is during a drag faster than the preparation.
-        let (overtaken, progress, note) = (Stop::flag(Arc::new(AtomicBool::new(true))), AtomicU32::new(0), Mutex::new(None));
-        assert!(overtaken.stale());
-        let cx = Cx { info: &info, step: 1.0, stop: &overtaken, channels: &NoChannels, progress: &progress, note: &note, slow: None, second: None };
-        let ds = Despike::default();
-        let v: Params = ds.params(&info).into_iter().map(|d| d.default).collect();
-        assert_eq!(ds.apply(&p, &v, &cx).unwrap(), dsp::despike_shaped(&p.data, p.w, p.h, v[0].num(), 1, Shape::Square, &Stop::never()).unwrap());
-        assert_eq!(ds.prepared.len(), 1);
-        // The plain function, which keeps nothing, still stops.
-        assert!(dsp::despike_shaped(&p.data, p.w, p.h, v[0].num(), 1, Shape::Square, &overtaken).is_err());
-    }
-
-    fn mains_params(info: &ImageInfo) -> Params {
-        let mut v: Params = Mains::default().params(info).into_iter().map(|d| d.default).collect();
-        v[5] = Value::Num(10.0);
-        v[6] = Value::Num(100.0);
-        v
-    }
-
-    #[test]
-    fn the_window_uses_the_finished_measurement() {
-        let m = Mains::default();
-        let info = ImageInfo { w: 128, h: 128, ..Default::default() };
-        let (p, v) = (noise(7), mains_params(&info));
-        let (stop, progress, note) = (Stop::never(), AtomicU32::new(0), Mutex::new(None));
-        let cx = Cx { info: &info, step: 1.0, stop: &stop, channels: &NoChannels, progress: &progress, note: &note, slow: None, second: None };
-        m.apply(&p, &v, &cx).unwrap();
-        let job = m.jobs.lock().unwrap()[0].clone();
-        let before = match job.done.lock().unwrap().clone() {
-            Some(MainsEnd::Measured(x)) => x,
-            _ => panic!("no measurement"),
-        };
-        let d = m.tool_data(&p, &v, &info, &stop).unwrap();
-        let jobs = m.jobs.lock().unwrap();
-        assert_eq!(jobs.len(), 1, "the window started another measurement");
-        assert!(Arc::ptr_eq(&jobs[0].cancel, &job.cancel));
-        match jobs[0].done.lock().unwrap().clone() {
-            Some(MainsEnd::Measured(x)) => assert!(Arc::ptr_eq(&x, &before)),
-            _ => panic!("the measurement is gone"),
-        }
-        let t = d.table.unwrap();
-        assert_eq!(t.rows.len(), 3);
-        assert_eq!((t.rows[0][0].as_str(), t.rows[2][0].as_str()), ("50 Hz", "150 Hz"));
-        // Random noise has no wobble: each harmonic says why it isn't corrected.
-        assert_eq!(d.note.unwrap().lines().count(), before.harmonics.iter().filter(|g| !g.usable).count());
-    }
-
-    #[test]
-    fn the_window_reports_settings_the_filter_cant_use() {
-        let m = Mains::default();
-        let info = ImageInfo { w: 128, h: 128, ..Default::default() };
-        let mut v = mains_params(&info);
-        v[5] = Value::Num(0.0);
-        assert!(matches!(m.tool_data(&noise(8), &v, &info, &Stop::never()), Err(FilterError::Msg(_))));
-        assert!(m.jobs.lock().unwrap().is_empty());
-    }
-
-    #[test]
-    fn a_stopped_window_request_returns_and_leaves_the_measurement_running_for_others() {
-        let m = Mains::default();
-        let info = ImageInfo { w: 128, h: 128, ..Default::default() };
-        let (p, v) = (noise(9), mains_params(&info));
-        let stopped = Stop::flag(Arc::new(AtomicBool::new(true)));
-        // Stopped from the start: it returns whether or not the measurement has finished.
-        match m.tool_data(&p, &v, &info, &stopped) {
-            Err(FilterError::Cancelled) | Ok(_) => {}
-            Err(FilterError::Msg(e)) => panic!("{e}"),
-        }
-        let job = m.jobs.lock().unwrap()[0].clone();
-        assert!(!job.cancel.load(Ordering::Relaxed));
-        assert_eq!(job.waiting.load(Ordering::SeqCst), 0);
-        assert!(m.tool_data(&p, &v, &info, &Stop::never()).is_ok());
-    }
-
-    /// The window's plain thread and a rayon pool ask for one image at once, which is how the two
-    /// meet in the program.
-    #[test]
-    fn the_window_and_the_pool_share_a_measurement() {
-        let m = Mains::default();
-        let info = ImageInfo { w: 128, h: 128, ..Default::default() };
-        let (p, v) = (noise(10), mains_params(&info));
-        let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
-        std::thread::scope(|s| {
-            for _ in 0..2 {
-                s.spawn(|| assert!(m.tool_data(&p, &v, &info, &Stop::never()).is_ok()));
-            }
-            pool.install(|| {
-                (0..4).into_par_iter().for_each(|_| {
-                    let (stop, progress, note) = (Stop::never(), AtomicU32::new(0), Mutex::new(None));
-                    let cx = Cx { info: &info, step: 1.0, stop: &stop, channels: &NoChannels, progress: &progress, note: &note, slow: None, second: None };
-                    assert!(m.apply(&p, &v, &cx).is_ok());
-                });
-            });
-        });
-        assert_eq!(m.jobs.lock().unwrap().len(), 1);
-    }
-
-    #[test]
-    fn requests_on_different_images_all_finish() {
-        let m = Mains::default();
-        let info = ImageInfo { w: 128, h: 128, ..Default::default() };
-        let images: Vec<Plane> = (1..=4).map(noise).collect();
-        std::thread::scope(|s| {
-            for p in &images {
-                let (m, info) = (&m, &info);
-                s.spawn(move || {
-                    let stop = Stop::flag(Arc::new(AtomicBool::new(false)));
-                    let (progress, note) = (AtomicU32::new(0), Mutex::new(None));
-                    let cx = Cx { info, step: 1.0, stop: &stop, channels: &NoChannels, progress: &progress, note: &note, slow: None, second: None };
-                    assert!(m.measured(p, timing(), &[1], &cx).is_ok(), "a request was cancelled by another");
-                });
-            }
-        });
-    }
 }

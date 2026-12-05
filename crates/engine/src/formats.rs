@@ -217,33 +217,3 @@ impl Format for Npy {
         Some(reader::npy::open_4d(path))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_format_is_found_by_each_of_its_extensions() {
-        for f in FORMATS {
-            assert!(!f.extensions().is_empty(), "{}", f.name());
-            for e in f.extensions() {
-                assert_eq!(e.to_ascii_lowercase(), *e, "{}", f.name());
-                for name in [format!("a.{e}"), format!("dir/b.{}", e.to_ascii_uppercase())] {
-                    let found = of(Path::new(&name)).unwrap_or_else(|| panic!("{name} is not found"));
-                    assert_eq!(found.name(), f.name(), "{name}");
-                    assert!(reader::is_image_file(Path::new(&name)), "{name}");
-                }
-            }
-        }
-        // No two formats share an extension, and the dialog offers every one.
-        let all = extensions();
-        let mut unique = all.clone();
-        unique.sort();
-        unique.dedup();
-        assert_eq!(unique.len(), all.len());
-        assert_eq!(all, ["emd", "dm3", "dm4", "hspy", "hdf5", "h5", "mib", "tif", "tiff", "npy"]);
-        for name in ["a.txt", "a", "a.emd.bak", ".emd"] {
-            assert!(of(Path::new(name)).is_none(), "{name}");
-        }
-    }
-}

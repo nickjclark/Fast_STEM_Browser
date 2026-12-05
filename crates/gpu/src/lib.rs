@@ -1281,41 +1281,4 @@ mod tests {
         }
     }
 
-    /// Speed of the products on 1 GB of sparse 8-bit counts: cargo test --release -p fsb_gpu
-    /// speed -- --ignored --nocapture
-    #[test]
-    #[ignore]
-    fn speed() {
-        let Ok(gpu) = Gpu::new() else { return };
-        let (n, p) = (64770usize, 16384usize);
-        let fill = |j: usize, bytes: &mut [u8]| {
-            let mut s = (j as u64).wrapping_mul(6364136223846793005).wrapping_add(1);
-            for b in bytes[..n].iter_mut() {
-                s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                let r = (s >> 40) % 100;
-                *b = if r < 70 { 0 } else { (r % 3 + 1) as u8 };
-            }
-        };
-        let m = Matrix::new(&gpu, n, p, Elem::U8, u64::MAX, u64::MAX, &fill, &|_| {}).unwrap();
-        for l in [1usize, 8, 24, 32] {
-            let x = vec![0.5f32; p * l];
-            let y = vec![0.5f32; n * l];
-            let ax = || {
-                m.mul(&x, l, None).unwrap();
-            };
-            let aty = || {
-                m.mul_t(&y, l, None).unwrap();
-            };
-            let both: [(&str, &dyn Fn()); 2] = [("A x", &ax), ("A^T y", &aty)];
-            for (name, f) in both {
-                f();
-                let t = std::time::Instant::now();
-                for _ in 0..5 {
-                    f();
-                }
-                let s = t.elapsed().as_secs_f64() / 5.0;
-                eprintln!("{name} l {l}: {:.2} ms for 1 GB, {:.0} GB/s", s * 1e3, (n * p) as f64 / s / 1e9);
-            }
-        }
-    }
 }

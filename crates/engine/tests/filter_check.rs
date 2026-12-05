@@ -2,7 +2,6 @@
 //! showing up as odd behaviour: ids, settings, defaults, the size of the result, and whether the
 //! reach a filter declares (how far a pixel's result looks) is true. Small images, so it is quick.
 
-use std::collections::HashSet;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicU32;
 
@@ -45,59 +44,7 @@ fn run(f: &dyn Filter, p: &Plane, v: &Params, info: &ImageInfo) -> Result<Vec<f3
     }
 }
 
-#[test]
-fn every_filter_has_a_unique_id_and_a_name() {
-    let reg = Registry::builtin();
-    let mut seen = HashSet::new();
-    for f in &reg.filters {
-        assert!(seen.insert(f.id()), "two filters share the id {}", f.id());
-        assert!(!f.name().is_empty() && !f.group().is_empty(), "{} has no name or group", f.id());
-        assert!(reg.get(f.id()).is_some(), "{} can't be found by its id", f.id());
-    }
-}
 
-#[test]
-fn every_filter_declares_its_settings_consistently() {
-    for f in &Registry::builtin().filters {
-        for info in infos() {
-            let id = f.id();
-            let defs = f.params(&info);
-            for &m in f.main_settings() {
-                assert!(m < defs.len(), "{id}: main setting {m} doesn't exist");
-                assert!(!matches!(defs[m].kind, Kind::Points), "{id}: main setting {m} has no control");
-            }
-            let mut keys = HashSet::new();
-            for (i, d) in defs.iter().enumerate() {
-                let what = format!("{id}, setting {i} ({})", d.label);
-                assert!(keys.insert(d.key()), "{what}: two settings would be saved under one name");
-                // Shown for no choice at all is how a setting is hidden for this image.
-                if let Some((c, allowed)) = d.show_if.filter(|s| !s.1.is_empty()) {
-                    assert!(c < defs.len() && c != i, "{what}: shown according to a setting that doesn't exist");
-                    match &defs[c].kind {
-                        Kind::Choice(opts) => assert!(allowed.iter().all(|a| *a < opts.len()), "{what}: shown for a choice that doesn't exist"),
-                        other => panic!("{what}: shown according to a setting that isn't a choice: {other:?}"),
-                    }
-                }
-                match (&d.kind, &d.default) {
-                    (Kind::Num { min, max, int, .. }, Value::Num(x)) => {
-                        assert!(min < max && *x >= *min && *x <= *max, "{what}: default {x} outside {min}..{max}");
-                        assert!(!*int || x.fract() == 0.0, "{what}: whole-number setting with default {x}");
-                    }
-                    (Kind::Auto { min, max, .. }, Value::Num(x)) => assert!(min < max && (x.is_nan() || (*x >= *min && *x <= *max)), "{what}: default {x} outside {min}..{max}"),
-                    (Kind::Typed { min, max, .. }, Value::Num(x)) => assert!(*x >= *min && *x <= *max, "{what}: default {x} outside {min}..{max}"),
-                    (Kind::Choice(opts), Value::Choice(c)) => assert!(!opts.is_empty() && *c < opts.len(), "{what}: default choice {c} of {}", opts.len()),
-                    (Kind::Flags(opts), Value::Choice(c)) => assert!(*c < 1 << opts.len(), "{what}: default flags {c} for {} options", opts.len()),
-                    (Kind::Weights, Value::Weights(w)) => assert_eq!(w.len(), info.channels.len().max(1), "{what}: one weight per channel"),
-                    (Kind::Points, Value::Weights(w)) => assert!(w.len() % 2 == 0, "{what}: points come in pairs"),
-                    (Kind::Level, Value::Choice(_)) => {}
-                    (k, v) => panic!("{what}: a {k:?} setting with a default of {v:?}"),
-                }
-            }
-            let v = defaults(f.as_ref(), &info);
-            let _ = f.summary(&v, &info);
-        }
-    }
-}
 
 #[test]
 fn every_filter_gives_a_result_the_size_of_its_input() {

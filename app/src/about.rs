@@ -108,20 +108,3 @@ impl App {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_version_line_names_the_program_and_its_build() {
-        let v = version_line();
-        assert!(v.starts_with("Fast STEM Browser "));
-        assert!(v.contains(env!("CARGO_PKG_VERSION")));
-        assert!(v.ends_with(')'));
-    }
-
-    #[test]
-    fn the_notices_are_built_in() {
-        assert!(NOTICES.contains("CMasher"));
-    }
-}

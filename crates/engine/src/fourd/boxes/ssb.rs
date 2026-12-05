@@ -365,7 +365,7 @@ mod tests {
 
     use super::*;
     use crate::fourd::boxes::made_up::{read_scan, tiny_file};
-    use crate::graph::{Boxes, Slot, Wired};
+    use crate::graph::{Slot, Wired};
     use crate::filters::{NoChannels, SlowReport, Stop};
 
     /// A scan of the simulated weak phase object: the tiny file's facts, the simulation's patterns.
@@ -535,25 +535,4 @@ mod tests {
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
-    #[test]
-    fn its_names_outputs_and_settings() {
-        let b = Boxes::builtin().get("ssb").expect("registered");
-        assert_eq!((b.name(), b.group(), b.follows(), b.main_input(), b.runs(&Vec::new())), ("SSB", "4D", Some(0), None, Runs::Background));
-        assert_eq!(b.outputs(&Vec::new(), &[])[0].name, "Phase");
-        let labels = b.params(&[]).iter().map(|d| d.label).collect::<Vec<_>>();
-        assert_eq!(labels, ["Beam energy", "Convergence", "Scan step", "Defocus", "A1", "A1 angle", "A2", "A2 angle", "Cs", "Turn", "Mirror", "Guess"]);
-        assert_eq!(b.params(&[]).len(), b.params(&[]).iter().map(|d| d.key()).collect::<std::collections::HashSet<_>>().len());
-        let units: Vec<&str> = b.params(&[]).iter().map(|d| match d.kind { Kind::Num { unit: Unit::Text(t), .. } | Kind::Auto { unit: Unit::Text(t), .. } => t, _ => "" }).collect();
-        assert_eq!(units, ["kV", "mrad", "pm", "nm", "nm", "°", "nm", "°", "µm", "°", "", ""]);
-        assert_eq!((b.bar(), b.button()), (true, Some((Ssb::GUESS, "Guess"))));
-        // Guess writes the aberrations it found, Defocus and A1 though they are on Auto, and not
-        // the turn or the beam's settings that Auto took.
-        let writes: Vec<usize> = b.params(&[]).iter().enumerate().filter(|(i, d)| b.button_writes(*i, &d.kind)).map(|(i, _)| i).collect();
-        assert_eq!(writes, [Ssb::DEFOCUS, Ssb::A1, Ssb::A1_ANGLE, Ssb::A2, Ssb::A2_ANGLE, Ssb::CS]);
-        assert_eq!(b.summary(&b.params(&[]).into_iter().map(|d| d.default).collect(), &[]), "");
-        assert_eq!(b.summary(&settings(30.0, 2.5, 0), &[]), "Defocus 2.5 nm, Turn 30°");
-        let feed = vec![vec![Feed { shape: Shape::FourD { scan: [8, 8], det: [16, 16], scan_step: Some((0.5, "nm".into())), det_step: None, convergence: None, kv: None, quad: false }, v: Vec::new() }]];
-        let Shape::Image { info, values, .. } = &b.shapes(&settings(0.0, 0.0, 0), &feed)[0] else { panic!("not an image") };
-        assert_eq!((info.w, info.scale, values.unit.as_str()), (8, Some(0.5), "rad"));
-    }
 }

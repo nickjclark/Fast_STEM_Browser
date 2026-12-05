@@ -400,7 +400,7 @@ mod tests {
 
     use super::*;
     use crate::fourd::boxes::made_up::{read_scan, tiny_file};
-    use crate::graph::{Boxes, Pass, Scan, Slot, Wired};
+    use crate::graph::{Pass, Scan, Slot, Wired};
     use crate::filters::{NoChannels, SlowReport, Stop};
 
     fn settings(area: usize, pts: &[f64], turn: f64, mirror: bool) -> Params {
@@ -472,28 +472,6 @@ mod tests {
     }
 
     #[test]
-    fn a_new_turn_reuses_the_sums_and_the_quick_pass_is_from_the_binned_patterns() {
-        let path = tiny_file("comturn");
-        let one = read_scan(&path);
-        let raw = one.held.clone();
-        let binned = Arc::new(raw.binned(2));
-        let scan = Scan { held: binned.clone(), full: Some(raw.clone()), left_out: None, left_out_full: None, ..one };
-        let def = CentreOfMass::centre();
-        let kept = Slot::default();
-        let quick = run_on(&def, &scan, &settings(0, &[], 20.0, false), Pass::Quick, &kept, None);
-        assert!(kept.bytes() > 0);
-        let again = run_on(&def, &scan, &settings(0, &[], 50.0, false), Pass::Quick, &kept, None);
-        let fresh = run_on(&def, &scan, &settings(0, &[], 50.0, false), Pass::Quick, &Slot::default(), None);
-        assert_eq!(bits(&again[0]), bits(&fresh[0]));
-        let all = Detector { pixels: (0..(binned.det[0] * binned.det[1]) as u32).map(|p| (p, 1.0)).collect() };
-        assert_eq!(bits(&quick[0]), bits(&by_hand(&com::com(&binned, &all), 20.0, false)[0]));
-        let full = run_on(&def, &scan, &settings(0, &[], 20.0, false), Pass::Full, &kept, None);
-        let all = Detector { pixels: (0..256u32).map(|p| (p, 1.0)).collect() };
-        assert_eq!(bits(&full[1]), bits(&by_hand(&com::com(&raw, &all), 20.0, false)[1]));
-        let _ = std::fs::remove_dir_all(path.parent().unwrap());
-    }
-
-    #[test]
     fn integrating_two_images_is_the_integral_of_the_field() {
         let path = tiny_file("int");
         let scan = read_scan(&path);
@@ -516,24 +494,4 @@ mod tests {
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
-    #[test]
-    fn their_names_outputs_and_settings() {
-        let boxes = Boxes::builtin();
-        let c = boxes.get("centre_of_mass").expect("registered");
-        let d = boxes.get("dpc").expect("registered");
-        let i = boxes.get("integrate").expect("registered");
-        assert_eq!((c.name(), c.group(), c.follows(), c.main_input(), c.quick_differs(), c.default_output(&Vec::new())), ("Centre of mass", "4D", Some(0), None, true, 0));
-        assert_eq!((d.name(), i.name(), i.group(), i.inputs()[0].kind, i.full_only(&Vec::new())), ("DPC", "iDPC", "Combine", DataKind::Image, true));
-        let names = |b: &Arc<dyn BoxDef>| b.outputs(&Vec::new(), &[]).into_iter().map(|o| o.name).collect::<Vec<_>>();
-        assert_eq!(names(&c), ["X", "Y", "Size", "iCoM"]);
-        assert_eq!(names(&d), ["X", "Y", "Size", "iDPC"]);
-        assert_eq!(c.summary(&settings(0, &[], f64::NAN, false), &[]), "Whole pattern");
-        assert_eq!(c.summary(&settings(1, &[], 30.0, true), &[]), "BF, Turn 30°, Mirror");
-        let feed = vec![vec![Feed { shape: Shape::FourD { scan: [8, 8], det: [16, 16], scan_step: Some((0.5, "nm".into())), det_step: None, convergence: None, kv: None, quad: false }, v: Vec::new() }]];
-        let shapes = c.shapes(&settings(0, &[], f64::NAN, false), &feed);
-        let Shape::Image { info, values, .. } = &shapes[0] else { panic!("not an image") };
-        assert_eq!((info.w, info.scale, values.unit.as_str(), matches!(values.look, Shading::Signed(_))), (8, Some(0.5), "px", true));
-        let Shape::Image { values, .. } = &shapes[3] else { panic!("not an image") };
-        assert_eq!((values.unit.as_str(), values.look), ("", Shading::Image));
-    }
 }

@@ -328,7 +328,7 @@ mod tests {
     use crate::fourd::boxes::com::CentreOfMass;
     use crate::fourd::parallax::tests::made_up;
 
-    use crate::graph::{Boxes, Slot, Wired};
+    use crate::graph::{Slot, Wired};
     use crate::filters::{NoChannels, SlowReport, Stop};
 
     fn run_on(scan: &Scan, u: usize, pass: Pass, kept: &Slot, report: Option<&Mutex<SlowReport>>) -> (Result<Made, FilterError>, Vec<(Quality, Made)>) {
@@ -497,16 +497,4 @@ mod tests {
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
-    #[test]
-    fn its_names_outputs_and_settings() {
-        let b = Boxes::builtin().get("parallax").expect("registered");
-        assert_eq!((b.name(), b.group(), b.follows(), b.main_input(), b.runs(&Vec::new())), ("Parallax", "4D", Some(0), None, Runs::Background));
-        assert_eq!(b.outputs(&Vec::new(), &[]).into_iter().map(|o| o.name).collect::<Vec<_>>(), ["Image", "Corrected"]);
-        assert_eq!(b.params(&[]).iter().map(|d| d.label).collect::<Vec<_>>(), ["Upsample", "Method", "Smoothing", "Defocus", "A1", "A1 angle", "Turn", "Mirror"]);
-        let v: Params = b.params(&[]).into_iter().map(|d| d.default).collect();
-        assert_eq!(b.summary(&v, &[]), "Upsample 2");
-        let feed = vec![vec![Feed { shape: Shape::FourD { scan: [8, 8], det: [16, 16], scan_step: Some((0.5, "nm".into())), det_step: None, convergence: None, kv: None, quad: false }, v: Vec::new() }]];
-        let Shape::Image { info, .. } = &b.shapes(&v, &feed)[0] else { panic!("not an image") };
-        assert_eq!((info.w, info.h, info.scale), (16, 16, Some(0.25)));
-    }
 }

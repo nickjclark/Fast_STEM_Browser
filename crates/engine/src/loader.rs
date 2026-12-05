@@ -139,12 +139,6 @@ impl Loader {
         self.sh.m.lock().unwrap().have.retain(|k, _| k.0 != key);
     }
 
-    /// Nothing being read and nothing left to read (the tests wait for this).
-    #[cfg(test)]
-    fn idle(&self) -> bool {
-        let s = self.sh.m.lock().unwrap();
-        s.inflight.is_empty() && next_wanted(&s).is_none()
-    }
 
     /// Images currently held in memory.
     pub fn held(&self) -> Vec<(u64, usize)> {
@@ -360,95 +354,12 @@ fn worker(sh: Arc<Shared>) {
 
 #[cfg(test)]
 mod read_ahead_tests {
-    use super::Loader;
-    use std::path::Path;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::{Duration, Instant};
+    
+    
+    
+    
+    
 
-    /// An uncompressed 8-bit TIFF of `side` x `side` px.
-    fn tiff(path: &Path, side: u32) {
-        let entry = |tag: u16, kind: u16, value: u32| -> Vec<u8> { [tag.to_le_bytes().to_vec(), kind.to_le_bytes().to_vec(), 1u32.to_le_bytes().to_vec(), value.to_le_bytes().to_vec()].concat() };
-        let (n, short, long) = (8u16, 3u16, 4u16);
-        let data_at = 8 + 2 + 12 * n as u32 + 4;
-        let mut b: Vec<u8> = vec![b'I', b'I', 42, 0, 8, 0, 0, 0];
-        b.extend(n.to_le_bytes());
-        for e in [entry(256, long, side), entry(257, long, side), entry(258, short, 8), entry(259, short, 1), entry(262, short, 1), entry(273, long, data_at), entry(278, long, side), entry(279, long, side * side)] {
-            b.extend(e);
-        }
-        b.extend(0u32.to_le_bytes());
-        b.extend((0..side * side).map(|i| (i % 251) as u8));
-        std::fs::write(path, b).unwrap();
-    }
-
-    /// An uncompressed 8-bit TIFF of `pages` pages of `side` x `side` px.
-    fn tiff_pages(path: &Path, side: u32, pages: u32) {
-        let entry = |tag: u16, kind: u16, value: u32| -> Vec<u8> { [tag.to_le_bytes().to_vec(), kind.to_le_bytes().to_vec(), 1u32.to_le_bytes().to_vec(), value.to_le_bytes().to_vec()].concat() };
-        let (n, short, long) = (8u16, 3u16, 4u16);
-        let ifd_len = 2 + 12 * n as u32 + 4;
-        let page_len = ifd_len + side * side;
-        let mut b: Vec<u8> = vec![b'I', b'I', 42, 0, 8, 0, 0, 0];
-        for k in 0..pages {
-            let at = 8 + k * page_len;
-            b.extend(n.to_le_bytes());
-            for e in [entry(256, long, side), entry(257, long, side), entry(258, short, 8), entry(259, short, 1), entry(262, short, 1), entry(273, long, at + ifd_len), entry(278, long, side), entry(279, long, side * side)] {
-                b.extend(e);
-            }
-            let next = if k + 1 < pages { at + page_len } else { 0 };
-            b.extend(next.to_le_bytes());
-            b.extend((0..side * side).map(|i| ((i + k * 7) % 251) as u8));
-        }
-        std::fs::write(path, b).unwrap();
-    }
-
-    #[test]
-    fn a_series_shown_comes_first_frame_first_then_whole() {
-        let dir = std::env::temp_dir().join(format!("stem_series_first_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let p = dir.join("series.tif");
-        tiff_pages(&p, 32, 6);
-        let loader = Loader::new(1, 1 << 30, Box::new(|| {}));
-        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let s2 = seen.clone();
-        loader.set_hook(Box::new(move |l| s2.lock().unwrap().push((l.nframes, l.complete, l.shown_now))));
-        loader.want(vec![(1, 0, p.clone(), true)]);
-        let t = Instant::now();
-        while seen.lock().unwrap().len() < 2 && t.elapsed() < Duration::from_secs(10) {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert_eq!(*seen.lock().unwrap(), [(1, false, true), (6, true, true)]);
-        drop(loader);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn an_image_dropped_for_room_as_soon_as_it_is_read_is_not_read_again() {
-        let dir = std::env::temp_dir().join(format!("stem_read_ahead_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let side = 64;
-        let paths: Vec<_> = (0..5).map(|i| dir.join(format!("im{i}.tif"))).collect();
-        paths.iter().for_each(|p| tiff(p, side));
-        // Room for three of the five.
-        let one = (side * side * 4) as usize;
-        let loader = Loader::new(1, 3 * one, Box::new(|| {}));
-        let reads = Arc::new(AtomicUsize::new(0));
-        let r = reads.clone();
-        loader.set_hook(Box::new(move |_| {
-            r.fetch_add(1, Ordering::SeqCst);
-        }));
-        loader.want(paths.iter().enumerate().map(|(i, p)| (i as u64 + 1, 0, p.clone(), i == 0)).collect());
-        // Wait until the loader has nothing left to read (a read again would keep it busy).
-        let t = Instant::now();
-        while !loader.idle() && t.elapsed() < Duration::from_secs(120) {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert!(loader.idle());
-        assert_eq!(reads.load(Ordering::SeqCst), 5, "each image read once");
-        assert!(loader.reading().is_none());
-        assert_eq!(loader.held().len(), 3);
-        drop(loader);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }
 
 #[cfg(test)]

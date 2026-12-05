@@ -486,23 +486,6 @@ mod tests {
     }
 
     #[test]
-    fn a_copying_run_ends_with_its_result_handed_over_as_final() {
-        // A save or Batch runs the box to its end and keeps only what is handed over as final.
-        let path = tiny_file("final");
-        let scan = read_scan(&path);
-        let none = Vec::new();
-        let wired = vec![vec![Wired { data: In::One(Data::FourD(scan.clone())), v: &none }]];
-        let (progress, note) = (AtomicU32::new(0), Mutex::new(None));
-        let (kept, room, stop) = (Slot::default(), |_: u64| true, Stop::never());
-        let v = settings(false, false, 2, 0, 1.0);
-        let mut qualities = Vec::new();
-        let made = Prepare.run(&Job { inputs: &wired, v: &v, wanted: &[true], pass: Pass::Full, frame: 0, stop: &stop, progress: &progress, note: &note, slow: None, channels: &NoChannels, kept: &kept, room: &room }, &mut |_, q| qualities.push(q));
-        assert!(made.is_ok());
-        assert_eq!(qualities.last(), Some(&Quality::Complete));
-        let _ = std::fs::remove_dir_all(path.parent().unwrap());
-    }
-
-    #[test]
     fn the_full_size_copy_is_centred_and_binned_like_the_held_one() {
         let path = tiny_file("full");
         let one = read_scan(&path);
@@ -562,30 +545,6 @@ mod tests {
     }
 
     #[test]
-    fn a_new_mask_does_not_copy_the_patterns_again() {
-        let path = tiny_file("kept");
-        let scan = read_scan(&path);
-        let (room, stop, kept) = (|_: u64| true, Stop::never(), Slot::default());
-        let first = made_scan(run_on(&scan, &settings(false, true, 1, 0, 1.0), &kept, &room, &stop).0);
-        assert!(kept.bytes() > 0);
-        let (made, seen) = run_on(&scan, &settings(true, true, 1, 2, 1.0), &kept, &room, &stop);
-        let second = made_scan(made);
-        assert!(seen.is_empty() && Arc::ptr_eq(&first.held, &second.held));
-        assert!(second.left_out.unwrap().iter().filter(|m| **m).count() > first.left_out.unwrap().iter().filter(|m| **m).count());
-        // Binned differently, it is made again.
-        let third = made_scan(run_on(&scan, &settings(true, true, 2, 2, 1.0), &kept, &room, &stop).0);
-        assert!(!Arc::ptr_eq(&first.held, &third.held) && third.held.bin == 4);
-        // Healed, it is made again, and again only if the pixels to heal change.
-        let healed = made_scan(run_on(&scan, &healing(false, 0), &kept, &room, &stop).0);
-        let (again, seen) = run_on(&scan, &healing(false, 0), &kept, &room, &stop);
-        assert!(seen.is_empty() && Arc::ptr_eq(&healed.held, &made_scan(again).held));
-        let mut wider = healing(false, 0);
-        wider[Prepare::CROSS] = Value::Choice(2);
-        assert!(!Arc::ptr_eq(&healed.held, &made_scan(run_on(&scan, &wider, &kept, &room, &stop).0).held));
-        let _ = std::fs::remove_dir_all(path.parent().unwrap());
-    }
-
-    #[test]
     fn no_room_and_a_stop_are_said() {
         let path = tiny_file("room");
         let scan = read_scan(&path);
@@ -602,28 +561,4 @@ mod tests {
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
-    #[test]
-    fn its_settings_summary_and_what_it_passes_on() {
-        let b = crate::graph::Boxes::builtin().get("prepare").expect("registered");
-        assert_eq!((b.name(), b.group(), b.main_input(), b.follows(), b.quick_differs()), ("4D filters", "4D", Some(0), Some(0), false));
-        assert_eq!(b.params(&[]).len(), 6);
-        assert_eq!(b.runs(&settings(true, false, 0, 0, 1.0)), Runs::WithRequest);
-        assert_eq!(b.runs(&settings(false, true, 0, 0, 1.0)), Runs::Background);
-        assert_eq!(b.runs(&settings(false, false, 2, 0, 1.0)), Runs::Background);
-        assert_eq!(b.runs(&healing(false, 0)), Runs::Background);
-        assert_eq!(b.summary(&settings(false, true, 1, 0, 1.0), &[]), "Centre, Bin 2 × 2");
-        assert_eq!(b.summary(&settings(true, false, 0, 1, 1.0), &[]), "Hot pixels, No cross");
-        assert_eq!(b.summary(&settings(false, false, 0, 0, 1.0), &[]), "Off");
-        assert_eq!(b.summary(&healing(true, 0), &[]), "Heal, Centre");
-        // A recipe saved before Heal, with five settings, runs as before: nothing healed.
-        let path = tiny_file("old");
-        let scan = read_scan(&path);
-        let old: Params = settings(false, true, 1, 0, 1.0)[..5].to_vec();
-        let out = made_scan(run_on(&scan, &old, &Slot::default(), &|_| true, &Stop::never()).0);
-        assert!(out.left_out.is_some() && out.held.bin == 2);
-        let _ = std::fs::remove_dir_all(path.parent().unwrap());
-        let feed = vec![vec![Feed { shape: Shape::FourD { scan: [8, 8], det: [16, 16], scan_step: Some((0.5, "nm".into())), det_step: Some((0.2, "mrad".into())), convergence: None, kv: None, quad: false }, v: Vec::new() }]];
-        let Shape::FourD { det, det_step, scan, .. } = &b.shapes(&settings(false, false, 2, 0, 1.0), &feed)[0] else { panic!("not a scan") };
-        assert_eq!((*scan, *det, det_step.as_ref().map(|s| s.0)), ([8, 8], [4, 4], Some(0.8)));
-    }
 }

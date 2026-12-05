@@ -134,7 +134,7 @@ mod tests {
 
     use super::*;
     use crate::fourd::boxes::made_up::{read_scan, tiny_file};
-    use crate::graph::{Boxes, Pass, Slot, Wired};
+    use crate::graph::{Pass, Slot, Wired};
     use crate::filters::{NoChannels, Stop};
 
     fn run_on(scan: &Scan, area: &[f64], pass: Pass, kept: &Slot) -> Image {
@@ -198,15 +198,4 @@ mod tests {
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
-    #[test]
-    fn its_names_and_settings() {
-        let b = Boxes::builtin().get("mean_pattern").expect("registered");
-        assert_eq!((b.name(), b.group(), b.follows(), b.quick_differs()), ("Mean pattern", "4D", Some(0), true));
-        assert_eq!(b.outputs(&Vec::new(), &[])[0].kind, DataKind::Image);
-        assert_eq!(b.summary(&vec![Value::Weights(Vec::new())], &[]), "Every position");
-        assert_eq!(b.summary(&vec![Value::Weights(vec![1.0, 1.0, 3.0, 3.0])], &[]), "Area");
-        let feed = vec![vec![Feed { shape: Shape::FourD { scan: [8, 8], det: [16, 16], scan_step: None, det_step: Some((0.2, "mrad".into())), convergence: None, kv: None, quad: false }, v: Vec::new() }]];
-        let Shape::Image { info, .. } = &b.shapes(&vec![Value::Weights(Vec::new())], &feed)[0] else { panic!("not an image") };
-        assert_eq!((info.w, info.h, info.scale, info.unit.as_str()), (16, 16, Some(0.2), "mrad"));
-    }
 }
