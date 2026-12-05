@@ -65,11 +65,14 @@ fn the_centre_of_mass_ssb_and_parallax_use_the_same_optics() {
     assert!(near(at(&par, Parallax::DEFOCUS), shared.defocus) && near(at(&par, Parallax::A1), shared.astig.0) && near(at(&par, Parallax::A1_ANGLE), shared.astig.1), "{par:?} against {shared:?}");
     assert!((at(&par, Parallax::DEFOCUS).abs() - 20.0).abs() < 0.6 && at(&par, Parallax::A1) < 0.4, "{par:?}");
     assert!(!note.contains("don't fit") && !note.contains("too small"), "{note}");
-    // SSB's refined from them by its own signal, with the shared turn; its note shows both.
+    // SSB's refined from them by its own signal, with the shared turn; its note shows both. With
+    // A2 and Cs on Auto every term is fitted (`ssb::guess`); with them typed, only defocus and A1
+    // (`ssb::refine`).
     let prep = prepare_quick(&scan, &Stop::never()).unwrap();
-    let refined = |turn: (f64, bool)| ssb::refine(&prep, &Optics { turn, ..shared }, &Stop::never(), &|_| {}).unwrap();
+    let refined = |turn: (f64, bool)| ssb::guess(&prep, &Optics { turn, ..shared }, &Stop::never(), &|_| {}).unwrap();
     let r = refined(shared.turn);
     assert!(near(at(&ssb, Ssb::DEFOCUS), r.defocus) && near(at(&ssb, Ssb::A1), r.astig.0) && near(at(&ssb, Ssb::A1_ANGLE), r.astig.1), "{ssb:?} against {r:?}");
+    assert!(near(at(&ssb, Ssb::A2), r.trefoil.0) && near(at(&ssb, Ssb::A2_ANGLE), r.trefoil.1) && near(at(&ssb, Ssb::CS), r.cs * 1e-3), "{ssb:?} against {r:?}");
     assert!((r.defocus - shared.defocus).abs() > 1e-3, "not refined: {r:?}");
     assert_eq!(ssb_note, format!("Defocus {:.1} nm (shared {:.1}), A1 {:.1} nm at {:.0}° (shared {:.1} nm at {:.0}°)", r.defocus, shared.defocus, r.astig.0, r.astig.1, shared.astig.0, shared.astig.1));
     // A turn typed in SSB is SSB's alone, its defocus refined with it; the others keep the
@@ -79,6 +82,15 @@ fn the_centre_of_mass_ssb_and_parallax_use_the_same_optics() {
     let (_, typed, _) = told(&Ssb, &scan, &v);
     let r = refined((45.0, false));
     assert!(!typed.iter().any(|t| t.0 == Ssb::TURN) && near(at(&typed, Ssb::DEFOCUS), r.defocus) && near(at(&typed, Ssb::A1), r.astig.0), "{typed:?} against {r:?}");
+    // A2 and Cs typed are held: only defocus and A1 refined, and A2 and Cs not told back.
+    let mut v = defaults(&Ssb);
+    v[Ssb::A2] = Value::Num(0.0);
+    v[Ssb::A2_ANGLE] = Value::Num(0.0);
+    v[Ssb::CS] = Value::Num(0.0);
+    let (_, held, _) = told(&Ssb, &scan, &v);
+    let r = ssb::refine(&prep, &Optics { turn: shared.turn, ..shared }, &Stop::never(), &|_| {}).unwrap();
+    assert!(near(at(&held, Ssb::DEFOCUS), r.defocus) && near(at(&held, Ssb::A1), r.astig.0) && near(at(&held, Ssb::A1_ANGLE), r.astig.1), "{held:?} against {r:?}");
+    assert!(!held.iter().any(|t| [Ssb::A2, Ssb::A2_ANGLE, Ssb::CS].contains(&t.0)), "{held:?}");
     // A defocus typed is used: nothing refined, the astigmatism the shared one.
     let mut v = defaults(&Ssb);
     v[Ssb::DEFOCUS] = Value::Num(5.0);
