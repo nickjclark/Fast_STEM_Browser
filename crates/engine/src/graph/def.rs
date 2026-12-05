@@ -405,6 +405,7 @@ impl Boxes {
         defs.push(Arc::new(crate::fourd::boxes::FourDReduce::pca()));
         defs.push(Arc::new(crate::fourd::boxes::FourDReduce::nmf()));
         defs.push(Arc::new(crate::fourd::boxes::Ssb));
+        defs.push(Arc::new(crate::fourd::boxes::Parallax));
         defs.push(Arc::new(super::boxes::Save));
         Boxes { defs }
     }
