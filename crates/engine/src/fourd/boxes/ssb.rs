@@ -1,5 +1,7 @@
 //! The SSB box: the phase of the specimen from a 4D scan's bright disc, with the probe's optics
-//! as the settings say or as a guess at them finds.
+//! as the settings say or as a guess at them finds. On Auto, the turn is the one the 4D boxes
+//! share, and the defocus and two-fold astigmatism are the parallax fit's refined by SSB's own
+//! signal (the standard practice), the note showing both.
 
 use std::sync::Arc;
 
@@ -60,6 +62,11 @@ impl Ssb {
     fn values() -> Values {
         Values { unit: "rad".into(), look: crate::filters::Shading::Image }
     }
+
+    /// The note under the box: the defocus and A1 refined, beside the shared ones.
+    fn note(shared: &Optics, refined: &Optics) -> String {
+        format!("Defocus {:.1} nm (shared {:.1}), A1 {:.1} nm at {:.0}° (shared {:.1} nm at {:.0}°)", refined.defocus, shared.defocus, refined.astig.0, refined.astig.1, shared.astig.0, shared.astig.1)
+    }
 }
 
 /// SSB's first step for one copy of the patterns, with what it was made from.
@@ -79,12 +86,14 @@ impl First {
     }
 }
 
-/// What the box keeps: the first step for the binned patterns and for the full-size ones, and the
-/// count of guesses the last run went with.
+/// What the box keeps: the first step for the binned patterns and for the full-size ones, the
+/// count of guesses the last run went with, and the last refining: the binned patterns, the
+/// optics it started from and what it found.
 #[derive(Default)]
 struct Last {
     first: [Option<Arc<First>>; 2],
     guessed: Option<u64>,
+    refined: Option<(ResultId, Optics, Optics)>,
 }
 
 impl Last {
@@ -171,16 +180,18 @@ impl BoxDef for Ssb {
         let v = job.v;
         let failed = |e: String| if job.stop.stale() { FilterError::Cancelled } else { FilterError::Msg(e) };
         let (kv, mrad, pm) = Self::facts(v, scan)?;
-        let mut last = Last { first: Default::default(), guessed: None };
+        let mut last = Last::default();
         if let Some(l) = job.kept.get::<Last>() {
             last.first = l.first.clone();
             last.guessed = l.guessed;
+            last.refined = l.refined;
         }
         let first = self.first_step(job, scan, false, &last)?;
         last.first[0] = Some(first.clone());
-        job.kept.put(last.bytes(), Last { first: last.first.clone(), guessed: last.guessed });
+        job.kept.put(last.bytes(), Last { first: last.first.clone(), guessed: last.guessed, refined: last.refined });
         // The optics: each as typed, else the ones the 4D boxes share for the scan (see `optics`),
-        // SSB's guess made for them when the parallax fit does not fit.
+        // SSB's guess made for them when the parallax fit does not fit. Where it fits, SSB's
+        // defocus and A1 are refined from the fit's (below).
         let (stop, progress, note) = (job.stop, job.progress, job.note);
         let typed = |i: usize| Some(Self::num(v, i)).filter(|n| !n.is_nan());
         let base = Optics {
@@ -193,12 +204,13 @@ impl BoxDef for Ssb {
             trefoil: (Self::num(v, Self::A2), Self::num(v, Self::A2_ANGLE)),
             cs: Self::num(v, Self::CS) * 1e3,
         };
-        let shared = |full: bool| -> Result<Optics, FilterError> {
+        // The shared optics, and whether they are the parallax fit's.
+        let shared = |full: bool| -> Result<(Optics, bool), FilterError> {
             let (f, _) = reporting(progress, note, || optics::found(scan, full, false, stop)).map_err(failed)?;
             if f.needs_guess(&base) {
                 reporting(progress, note, || f.guess_with(&first.prep, &base, stop, &|fr| crate::fourd::report(fr, "Guessing the probe"))).map_err(failed)?;
             }
-            Ok(f.optics(&base))
+            Ok((f.optics(&base), f.fits))
         };
         // With every setting typed, nothing is shared.
         let all_typed = [Self::TURN, Self::DEFOCUS, Self::A1, Self::A1_ANGLE].iter().all(|i| typed(*i).is_some());
@@ -221,7 +233,30 @@ impl BoxDef for Ssb {
             }
             (o, told)
         };
-        let (mut optics, auto) = chosen(if all_typed { None } else { Some(shared(false)?) });
+        let quick = if all_typed { None } else { Some(shared(false)?) };
+        let (mut optics, mut auto) = chosen(quick.map(|s| s.0));
+        // Defocus and A1 on Auto, from the parallax fit: refined by SSB's own signal, from the
+        // fit's and with the turn as used (the one kept if made from the same).
+        let refines = quick.is_some_and(|s| s.1) && [Self::DEFOCUS, Self::A1, Self::A1_ANGLE].iter().all(|i| typed(*i).is_none());
+        let mut refined: Option<(Optics, Optics)> = None;
+        if refines {
+            let start = optics;
+            let r = match last.refined.filter(|r| r.0 == first.held && r.1 == start) {
+                Some(r) => r.2,
+                None => reporting(progress, note, || ssb::refine(&first.prep, &start, stop, &|fr| crate::fourd::report(fr, "Refining the probe"))).map_err(failed)?,
+            };
+            last.refined = Some((first.held, start, r));
+            optics = Optics { defocus: r.defocus, astig: r.astig, ..optics };
+            for t in auto.iter_mut() {
+                t.1 = match t.0 {
+                    Self::DEFOCUS => r.defocus,
+                    Self::A1 => r.astig.0,
+                    Self::A1_ANGLE => r.astig.1,
+                    _ => t.1,
+                };
+            }
+            refined = Some((start, r));
+        }
         // What Auto chose, and what a guess found, go back to the settings.
         let mut told: Vec<(usize, f64)> = Vec::new();
         for (i, now) in [(Self::BEAM, kv), (Self::CONVERGENCE, mrad), (Self::STEP, pm)] {
@@ -235,16 +270,19 @@ impl BoxDef for Ssb {
             // Started from the turn as used with no aberrations, and from the shared defocus and
             // astigmatism too; the one SSB's signal is strongest with kept.
             let plain = Optics { defocus: 0.0, astig: (0.0, 0.0), ..optics };
-            let starts = if all_typed { vec![plain] } else { vec![plain, Optics { turn: optics.turn, ..shared(false)? }] };
+            let starts = if all_typed { vec![plain] } else { vec![plain, Optics { turn: optics.turn, ..shared(false)?.0 }] };
             let found = reporting(progress, note, || ssb::guess_from(&first.prep, &starts, stop, &|fr| crate::fourd::report(fr, "Guessing the probe"))).map_err(failed)?;
             optics = Optics { defocus: found.defocus, astig: found.astig, trefoil: found.trefoil, cs: found.cs, ..optics };
             told.retain(|t| ![Self::DEFOCUS, Self::A1, Self::A1_ANGLE].contains(&t.0));
             told.extend([(Self::GUESS, count as f64), (Self::DEFOCUS, found.defocus), (Self::A1, found.astig.0), (Self::A1_ANGLE, found.astig.1), (Self::A2, found.trefoil.0), (Self::A2_ANGLE, found.trefoil.1), (Self::CS, found.cs * 1e-3)]);
         }
         last.guessed = Some(count);
-        job.kept.put(last.bytes(), Last { first: last.first.clone(), guessed: last.guessed });
+        job.kept.put(last.bytes(), Last { first: last.first.clone(), guessed: last.guessed, refined: last.refined });
+        let guessed = told.iter().any(|t| t.0 == Self::GUESS);
         if let Some(s) = job.slow {
-            s.lock().unwrap().values = told.clone();
+            let mut s = s.lock().unwrap();
+            s.values = told.clone();
+            s.text = refined.filter(|_| !guessed).map_or_else(String::new, |(from, to)| Self::note(&from, &to));
         }
         job.stop.check()?;
         let made = self.phase(job, scan, &first, &optics)?;
@@ -256,11 +294,16 @@ impl BoxDef for Ssb {
         job.stop.check()?;
         let full = self.first_step(job, scan, true, &last)?;
         last.first[1] = Some(full.clone());
-        job.kept.put(last.bytes(), Last { first: last.first.clone(), guessed: last.guessed });
-        // The full-size patterns' shared optics, unless a guess was made just now.
-        if !all_typed && !told.iter().any(|t| t.0 == Self::GUESS) {
-            let (o, auto) = chosen(Some(shared(true)?));
+        job.kept.put(last.bytes(), Last { first: last.first.clone(), guessed: last.guessed, refined: last.refined });
+        // The full-size patterns' shared optics, unless a guess was made just now; the defocus and
+        // A1 refined on the binned ones kept.
+        if !all_typed && !guessed {
+            let (o, mut auto) = chosen(Some(shared(true)?.0));
             optics = o;
+            if let Some((_, r)) = refined {
+                optics = Optics { defocus: r.defocus, astig: r.astig, ..optics };
+                auto.retain(|a| ![Self::DEFOCUS, Self::A1, Self::A1_ANGLE].contains(&a.0));
+            }
             told.retain(|t| !auto.iter().any(|a| a.0 == t.0));
             told.extend(auto);
             if let Some(s) = job.slow {

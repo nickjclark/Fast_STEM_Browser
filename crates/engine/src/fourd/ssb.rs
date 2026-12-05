@@ -399,6 +399,18 @@ fn solve(mut a: [[f64; 6]; 6], mut b: [f64; 6], n: usize) -> Option<[f64; 6]> {
 /// the signal's strength (Nelder and Mead) refines defocus and two-fold astigmatism. `report`
 /// is told how far it has got (0 to 1).
 pub fn guess(prep: &Prepared, optics: &Optics, stop: &Stop, report: &dyn Fn(f32)) -> Result<Optics, String> {
+    search(prep, optics, true, stop, report)
+}
+
+/// Defocus and two-fold astigmatism refined from `optics` (the parallax fit's, say), the rest as
+/// given: [`guess`]'s least-squares fit of those two alone, kept if it makes the signal stronger
+/// than `optics` does, then its simplex search. `report` is told how far it has got (0 to 1).
+pub fn refine(prep: &Prepared, optics: &Optics, stop: &Stop, report: &dyn Fn(f32)) -> Result<Optics, String> {
+    search(prep, optics, false, stop, report)
+}
+
+/// [`guess`] (`every` term fitted) or [`refine`].
+fn search(prep: &Prepared, optics: &Optics, every: bool, stop: &Stop, report: &dyn Fn(f32)) -> Result<Optics, String> {
     let [sh, sw] = prep.scan;
     let (disc, g, r) = (&prep.disc, &prep.g, prep.r);
     // The disc pixels by place, to find each one's neighbours.
@@ -520,11 +532,18 @@ pub fn guess(prep: &Prepared, optics: &Optics, stop: &Stop, report: &dyn Fn(f32)
     };
     report(0.0);
     let all = frequencies(prep, optics, 1.0, 3);
-    // Every term, and the first two with the others as given; the stronger signal kept.
-    let every = fit(&[0, 1, 2, 3, 4, 5], 0.0, 0.25)?;
-    let two = fit(&[0, 1, 2], 0.25, 0.5)?;
-    let (o_every, o_two) = (from_terms(every, optics), from_terms(two, optics));
-    let first = if signal(prep, &o_every, &all, stop)? > signal(prep, &o_two, &all, stop)? { o_every } else { o_two };
+    let first = if every {
+        // Every term, and the first two with the others as given; the stronger signal kept.
+        let every = fit(&[0, 1, 2, 3, 4, 5], 0.0, 0.25)?;
+        let two = fit(&[0, 1, 2], 0.25, 0.5)?;
+        let (o_every, o_two) = (from_terms(every, optics), from_terms(two, optics));
+        if signal(prep, &o_every, &all, stop)? > signal(prep, &o_two, &all, stop)? { o_every } else { o_two }
+    } else {
+        // The first two alone, or none if the fit makes the signal weaker.
+        let two = from_terms(fit(&[0, 1, 2], 0.0, 0.5)?, optics);
+        let two = Optics { defocus: two.defocus, astig: two.astig, ..*optics };
+        if signal(prep, &two, &all, stop)? >= signal(prep, optics, &all, stop)? { two } else { *optics }
+    };
     // Defocus and two-fold astigmatism refined on the signal's strength, in depths of field.
     let dof = optics.wavelength / (optics.semi_angle * optics.semi_angle);
     let to_optics = |v: [f64; 3]| Optics { defocus: v[0] * dof, astig: (v[1].hypot(v[2]) * dof, 0.5 * v[2].atan2(v[1]).to_degrees()), ..first };
@@ -801,6 +820,33 @@ pub(crate) mod tests {
             assert!(corr > 0.9, "found {found:?} for {truth:?}, correlation {corr}");
             assert!((found.defocus - truth.defocus).abs() < 0.5 * dof, "{found:?} for {truth:?}");
         }
+    }
+
+    #[test]
+    fn refining_brings_a_near_defocus_and_astigmatism_to_the_truth_and_keeps_the_rest() {
+        let dof = 1.0 / (0.25f64 * 0.25);
+        let truth = Optics { defocus: 3.0 * dof, astig: (1.5 * dof, 45.0), ..plain() };
+        let (held, phase, optics) = simulated_with(&truth);
+        let prep = prepare(&held, [16.5, 16.5], 8.0, None, &Stop::never()).unwrap();
+        let corr = |o: &Optics| correlation(&run(&prep, o, &Stop::never()).unwrap().iter().map(|v| v.arg()).collect::<Vec<f32>>(), &phase);
+        // Started as a parallax fit might leave it: the defocus a depth of field out, the
+        // astigmatism half its size and turned.
+        let start = Optics { defocus: 4.0 * dof, astig: (0.75 * dof, 20.0), ..optics };
+        let found = refine(&prep, &start, &Stop::never(), &|_| {}).unwrap();
+        let (df, a1) = ((found.defocus - truth.defocus).abs(), (found.astig.0 - truth.astig.0).abs());
+        let off = (found.astig.1 - truth.astig.1).rem_euclid(180.0);
+        assert!(df < 0.3 * dof && a1 < 0.3 * dof && off.min(180.0 - off) < 10.0, "found {found:?} for {truth:?}");
+        let (got, before) = (corr(&found), corr(&start));
+        assert!(got > 0.95 && got > before + 0.05, "correlation {got}, from {before}");
+        // Nothing else changed.
+        assert_eq!(Optics { defocus: start.defocus, astig: start.astig, ..found }, start);
+        // Started from the truth, it stays there.
+        let found = refine(&prep, &truth, &Stop::never(), &|_| {}).unwrap();
+        assert!((found.defocus - truth.defocus).abs() < 0.2 * dof && (found.astig.0 - truth.astig.0).abs() < 0.2 * dof, "found {found:?} for {truth:?}");
+        // Three-fold astigmatism and spherical aberration given are kept as given.
+        let start = Optics { trefoil: (2.0, 10.0), cs: 30.0, ..start };
+        let found = refine(&prep, &start, &Stop::never(), &|_| {}).unwrap();
+        assert_eq!((found.trefoil, found.cs, found.turn), (start.trefoil, start.cs, start.turn));
     }
 
     #[test]

@@ -14,7 +14,8 @@
 //! ([`com::half_turn`]), and every copy's turn is put on that half.
 //!
 //! A value typed in a box's settings is used in place of the shared one by that box. Whichever box
-//! asks first works them out; the others wait for it and take the same.
+//! asks first works them out; the others wait for it and take the same. SSB starts from the fit's
+//! defocus and astigmatism and refines them by its own signal.
 
 use std::sync::{Arc, Mutex, Weak};
 
@@ -349,7 +350,7 @@ mod tests {
         assert!(found.fits, "spread {}", found.spread);
         let (_, com, _) = told(&CentreOfMass::centre(), &scan, &defaults(&CentreOfMass::centre()));
         let (_, dpc, _) = told(&CentreOfMass::dpc(), &scan, &defaults(&CentreOfMass::dpc()));
-        let (made, ssb, _) = told(&Ssb, &scan, &defaults(&Ssb));
+        let (made, ssb, ssb_note) = told(&Ssb, &scan, &defaults(&Ssb));
         made.unwrap();
         let (made, par, note) = told(&Parallax, &scan, &defaults(&Parallax));
         made.unwrap();
@@ -360,17 +361,32 @@ mod tests {
             assert_eq!((at(t, CentreOfMass::TURN), at(t, CentreOfMass::MIRROR)), (turn, at(&par, Parallax::MIRROR)));
         }
         assert_eq!((at(&ssb, Ssb::TURN), at(&ssb, Ssb::MIRROR)), (turn, at(&par, Parallax::MIRROR)));
-        // And its defocus and astigmatism in SSB and Parallax alike.
-        for (s, p) in [(Ssb::DEFOCUS, Parallax::DEFOCUS), (Ssb::A1, Parallax::A1), (Ssb::A1_ANGLE, Parallax::A1_ANGLE)] {
-            assert_eq!(at(&ssb, s), at(&par, p));
-        }
-        assert!((at(&ssb, Ssb::DEFOCUS).abs() - 20.0).abs() < 0.6 && at(&ssb, Ssb::A1) < 0.4, "{ssb:?}");
+        // The fit's defocus and astigmatism in Parallax.
+        let near = |a: f64, b: f64| (a - b).abs() <= 1e-6 * (1.0 + b.abs());
+        let shared = found.optics(&base(&scan).unwrap());
+        assert!(near(at(&par, Parallax::DEFOCUS), shared.defocus) && near(at(&par, Parallax::A1), shared.astig.0) && near(at(&par, Parallax::A1_ANGLE), shared.astig.1), "{par:?} against {shared:?}");
+        assert!((at(&par, Parallax::DEFOCUS).abs() - 20.0).abs() < 0.6 && at(&par, Parallax::A1) < 0.4, "{par:?}");
         assert!(!note.contains("don't fit") && !note.contains("too small"), "{note}");
-        // A turn typed in SSB is SSB's alone; the others keep the shared one.
+        // SSB's refined from them by its own signal, with the shared turn; its note shows both.
+        let prep = prepare_quick(&scan, &Stop::never()).unwrap();
+        let refined = |turn: (f64, bool)| ssb::refine(&prep, &Optics { turn, ..shared }, &Stop::never(), &|_| {}).unwrap();
+        let r = refined(shared.turn);
+        assert!(near(at(&ssb, Ssb::DEFOCUS), r.defocus) && near(at(&ssb, Ssb::A1), r.astig.0) && near(at(&ssb, Ssb::A1_ANGLE), r.astig.1), "{ssb:?} against {r:?}");
+        assert!((r.defocus - shared.defocus).abs() > 1e-3, "not refined: {r:?}");
+        assert_eq!(ssb_note, format!("Defocus {:.1} nm (shared {:.1}), A1 {:.1} nm at {:.0}° (shared {:.1} nm at {:.0}°)", r.defocus, shared.defocus, r.astig.0, r.astig.1, shared.astig.0, shared.astig.1));
+        // A turn typed in SSB is SSB's alone, its defocus refined with it; the others keep the
+        // shared turn.
         let mut v = defaults(&Ssb);
         v[Ssb::TURN] = Value::Num(45.0);
         let (_, typed, _) = told(&Ssb, &scan, &v);
-        assert!(!typed.iter().any(|t| t.0 == Ssb::TURN) && at(&typed, Ssb::DEFOCUS) == at(&ssb, Ssb::DEFOCUS));
+        let r = refined((45.0, false));
+        assert!(!typed.iter().any(|t| t.0 == Ssb::TURN) && near(at(&typed, Ssb::DEFOCUS), r.defocus) && near(at(&typed, Ssb::A1), r.astig.0), "{typed:?} against {r:?}");
+        // A defocus typed is used: nothing refined, the astigmatism the shared one.
+        let mut v = defaults(&Ssb);
+        v[Ssb::DEFOCUS] = Value::Num(5.0);
+        let (_, typed, typed_note) = told(&Ssb, &scan, &v);
+        assert!(!typed.iter().any(|t| t.0 == Ssb::DEFOCUS) && near(at(&typed, Ssb::A1), shared.astig.0) && near(at(&typed, Ssb::A1_ANGLE), shared.astig.1), "{typed:?}");
+        assert_eq!(typed_note, "");
         let (_, again, _) = told(&CentreOfMass::centre(), &scan, &defaults(&CentreOfMass::centre()));
         assert_eq!(at(&again, CentreOfMass::TURN), turn);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());

@@ -14,7 +14,8 @@
 //! (the turn SSB's guess is made with, in place of the shared one), com_r= (the centre of mass
 //! over this many disc radii). Prints the optics the boxes share (the standard fit with the box's
 //! settings where its shifts fit, else the centre of mass's turn) and SSB's guess started from
-//! them and from the centre of mass's turn alone; ssb_out=1 writes SSB's phase with each.
+//! them and from the centre of mass's turn alone, and where the fit fits, the SSB box's defocus
+//! and A1 refined from the shared ones; ssb_out=1 writes SSB's phase with each.
 //!
 //! Writes <out stem>_plain.npy (the plain bright field), <out stem>_<method>_quick_up2.npy (from
 //! the binned patterns) and <out stem>_<method>_up1.npy, _up2.npy, _up4.npy (from the full-size
@@ -116,12 +117,14 @@ pub fn main() {
     let t = Instant::now();
     let sa = parallax::align_with(h0, c0, r0, m0, Method::Standard, &box_set, None, &Stop::never());
     let mut shared = Optics { turn: com_turn, ..base };
+    let mut fits = false;
     match &sa {
         Ok(a) => {
             let (spread, ok) = a.fits();
             if ok {
                 shared = a.optics(&base);
             }
+            fits = ok;
             // The half turn, as the boxes settle it.
             let th = com::half_turn(&cm.x, &cm.y, &com::dark_share(h0, c0, r0, m0, &cm.sum, &Stop::never()).unwrap(), h0.scan, shared.turn);
             println!("half turn: t {th:+.1} for turn {:.1}", shared.turn.0);
@@ -173,6 +176,18 @@ pub fn main() {
                     }
                 }
                 println!("SSB signal with the shared optics: {:.4e}", ssb::strength(&prep, &start, &Stop::never()).unwrap_or(f64::NAN));
+                // The SSB box's own optics where the fit fits: its defocus and A1 refined from
+                // the shared ones.
+                if fits {
+                    let t = Instant::now();
+                    match ssb::refine(&prep, &start, &Stop::never(), &|_| {}) {
+                        Ok(g) => {
+                            println!("SSB refined from the shared optics: {} (signal {:.4e}; {:.2} s)", said(&g), ssb::strength(&prep, &g, &Stop::never()).unwrap_or(f64::NAN), t.elapsed().as_secs_f64());
+                            write("refined", &g);
+                        }
+                        Err(e) => println!("SSB refined from the shared optics failed: {e}"),
+                    }
+                }
                 match ssb::guess_from(&prep, &[plain, start], &Stop::never(), &|_| {}) {
                     Ok(g) => println!("SSB guess: {} ({:.1} s)", said(&g), t.elapsed().as_secs_f64()),
                     Err(e) => println!("SSB guess failed: {e}"),
