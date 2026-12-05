@@ -5,7 +5,8 @@
 //!
 //! Read so far:
 //! - HyperSpy and pyxem files (`.hspy`, `.hdf5`, `.h5`) whose signal has two navigation and two
-//!   signal axes, with each frame stored as it is or compressed with deflate (and shuffle).
+//!   signal axes, with each frame stored as it is or compressed with deflate (and shuffle) or
+//!   Blosc.
 //! - Merlin `.mib` files of assembled frames (`U08`, `U16`, `U32`): each frame is a text header
 //!   and big-endian pixels. The scan's shape isn't in the file. Each header has the frame's time:
 //!   a row ends where the time to the next frame is much longer (the beam flying back), and the
@@ -203,11 +204,19 @@ fn mapped_safely(_: &Path) -> bool {
     false
 }
 
+/// A chunk pipeline with Blosc (HDF5 filter 32001) in it, as written, and for each frame the
+/// filters its chunk skipped (bit `k` for the pipeline's filter `k`).
+struct Blosc {
+    pipeline: rust_hdf5::FilterPipeline,
+    skipped: Vec<u32>,
+}
+
 /// Where each frame's bytes are.
 enum Frames {
     /// One HDF5 chunk per frame, in scan order: its address and stored size, and the filters to
-    /// undo (shuffle, then deflate, as applied on writing).
-    Chunks { at: Vec<(u64, u64)>, deflate: bool, shuffle: bool },
+    /// undo (shuffle, then deflate, as applied on writing). A pipeline with Blosc in it is undone
+    /// by rust-hdf5's decoders instead (`blosc`).
+    Chunks { at: Vec<(u64, u64)>, deflate: bool, shuffle: bool, blosc: Option<Box<Blosc>> },
     /// Frames one after another: the first frame's pixels at `first`, the next `stride` bytes
     /// on. Pixels big-endian when `big`. Scan row `y` starts at frame `skip + y * row` of the
     /// file.
@@ -353,9 +362,17 @@ impl Cube {
     fn raw<'a>(&'a self, i: usize, raw: &'a mut Vec<u8>, stored: &'a mut Vec<u8>, inflater: &mut flate2::Decompress) -> Result<&'a [u8], String> {
         let n = self.det[0] * self.det[1] * self.px.bytes();
         Ok(match &self.frames {
-            Frames::Chunks { at, deflate, shuffle } => {
+            Frames::Chunks { at, deflate, shuffle, blosc } => {
                 let (addr, size) = *at.get(i).ok_or("no such frame")?;
                 let stored = self.data.bytes(addr, size, stored)?;
+                if let Some(b) = blosc {
+                    raw.resize(n, 0);
+                    let got = rust_hdf5::format::messages::filter::reverse_filters_masked_into(&b.pipeline, stored, b.skipped[i], raw).map_err(|e| format!("can't decompress frame {i}: {e}"))?;
+                    if got != n {
+                        return Err(format!("frame {i} holds {got} bytes, not {n}"));
+                    }
+                    return Ok(raw);
+                }
                 if *deflate {
                     raw.resize(n, 0);
                     inflater.reset(true);
@@ -1377,7 +1394,8 @@ pub fn bright_disc(mean: &[f32], det: [usize; 2]) -> Option<([f64; 2], f64)> {
 }
 
 /// What the microscope recorded about a 4D-STEM scan, from the file Diamond's ePSIC writes
-/// beside the data (`name.hdf` beside `name_data.mib` or `name_data.hdf5`).
+/// beside the data (`name.hdf` beside `name_data.mib` or `name_data.hdf5`, `name_metadata.hdf`
+/// beside `name_4D.hdf5`).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Microscope {
     pub volts: Option<f64>,
@@ -1392,9 +1410,9 @@ pub struct Microscope {
 /// The microscope's record for the 4D-STEM file at `path`, if there is one beside it.
 pub fn microscope(path: &Path) -> Microscope {
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-    let base = stem.strip_suffix("_data").unwrap_or(stem);
+    let base = stem.strip_suffix("_data").or_else(|| stem.strip_suffix("_4D")).unwrap_or(stem);
     let Some(dir) = path.parent() else { return Microscope::default() };
-    for name in [format!("{base}.hdf"), format!("{base}.hdf5")] {
+    for name in [format!("{base}.hdf"), format!("{base}.hdf5"), format!("{base}_metadata.hdf")] {
         let p = dir.join(&name);
         // Not one only in the cloud: reading it would download it.
         if p == path || !std::fs::metadata(&p).is_ok_and(|m| m.is_file() && !crate::listing::online_only(&m)) {
@@ -1443,6 +1461,22 @@ pub fn open(path: &Path) -> Result<Cube, String> {
     crate::formats::of(path).and_then(|f| f.open_4d(path)).unwrap_or_else(|| open_hdf5(path))
 }
 
+/// HDF5's filter number for Blosc.
+const BLOSC_FILTER: u16 = 32001;
+
+/// Whether a Blosc chunk, from its first 16 bytes, is one rust-hdf5 can decode: Blosc 1's format,
+/// with BloscLZ, LZ4 or LZ4HC, Snappy, zlib or Zstd inside.
+fn blosc_codec_check(head: &[u8]) -> Result<(), String> {
+    let [version, _, flags, ..] = *head else { return Err("4D data compressed with Blosc, its first frame too short".into()) };
+    if version > 2 {
+        return Err(format!("4D data compressed with Blosc 2 (format {version}), which can't be read"));
+    }
+    match flags >> 5 {
+        0..=4 => Ok(()),
+        k => Err(format!("4D data compressed with Blosc's codec number {k}, which can't be read")),
+    }
+}
+
 pub(crate) fn open_hdf5(path: &Path) -> Result<Cube, String> {
     let f = hdf5_pure::File::open_streaming(path).map_err(err)?;
     let groups = f.group("Experiments").map_err(|_| "not a HyperSpy file".to_string())?.groups().map_err(err)?;
@@ -1478,11 +1512,13 @@ pub(crate) fn open_hdf5(path: &Path) -> Result<Cube, String> {
         if chunk != [1, 1, shape[2], shape[3]] {
             return Err(format!("4D data stored in chunks of {chunk:?}, not one frame each"));
         }
-        let (mut deflate, mut shuffle) = (false, false);
-        for flt in ds.filter_pipeline().map_err(err)? {
+        let filters = ds.filter_pipeline().map_err(err)?;
+        let (mut deflate, mut shuffle, mut blosc) = (false, false, false);
+        for flt in &filters {
             match flt.id() {
                 hdf5_pure::FilterId::Deflate => deflate = true,
                 hdf5_pure::FilterId::Shuffle => shuffle = true,
+                hdf5_pure::FilterId::Custom(c) if c.get() == BLOSC_FILTER => blosc = true,
                 other => return Err(format!("4D data compressed with {other:?}")),
             }
         }
@@ -1494,23 +1530,41 @@ pub(crate) fn open_hdf5(path: &Path) -> Result<Cube, String> {
         }
         let mut at = vec![(0u64, 0u64); n];
         let mut seen = vec![false; n];
+        let mut skipped = vec![0u32; if blosc { n } else { 0 }];
         for c in chunks {
-            if c.filters().bypasses_pipeline() && (deflate || shuffle) {
+            if c.filters().bypasses_pipeline() && (deflate || shuffle) && !blosc {
                 return Err("4D data with frames stored both compressed and not".into());
             }
             let (y, x) = (side(c.offset[0])?, side(c.offset[1])?);
             if y < scan[0] && x < scan[1] {
                 at[y * scan[1] + x] = (c.address, c.storage_size);
                 seen[y * scan[1] + x] = true;
+                if blosc {
+                    skipped[y * scan[1] + x] = if c.filters().bypasses_pipeline() { u32::MAX } else { c.filter_mask().raw_bits() };
+                }
             }
         }
         if let Some(i) = seen.iter().position(|s| !s) {
             return Err(format!("frame {i} of {n} was never written"));
         }
+        let data = Data::open(path)?;
+        let blosc = if blosc {
+            // The first frame's Blosc header names its codec: one this program can't undo is
+            // named now, not met frame by frame.
+            if filters.last().is_some_and(|f| matches!(f.id(), hdf5_pure::FilterId::Custom(c) if c.get() == BLOSC_FILTER)) && skipped[0] == 0 {
+                let mut buf = Vec::new();
+                let head = data.bytes(at[0].0, at[0].1.min(16), &mut buf)?;
+                blosc_codec_check(head)?;
+            }
+            let pipeline = rust_hdf5::FilterPipeline { filters: filters.iter().map(|f| rust_hdf5::Filter { id: f.id().get(), flags: f.flags(), cd_values: f.client_data().to_vec() }).collect() };
+            Some(Box::new(Blosc { pipeline, skipped }))
+        } else {
+            None
+        };
         let step = |a: &Option<hspy::Axis>| a.as_ref().filter(|a| a.scale.is_finite() && a.scale > 0.0 && !a.units.is_empty()).map(|a| Step { size: a.scale, unit: a.units.clone() });
         // pyxem keeps its detector mask beside the data.
         let mask = f.dataset("data/mask").ok().filter(|m| m.shape().is_ok_and(|s| s == [shape[2], shape[3]])).and_then(|m| m.read_raw().ok()).filter(|b| b.len() == det[0] * det[1]).map(|b| b.iter().map(|v| *v != 0).collect());
-        return Ok(Cube { scan, det, px, scan_step: step(&axes[1]), det_step: step(&axes[3]), mask, quad: false, data: Data::open(path)?, frames: Frames::Chunks { at, deflate, shuffle } });
+        return Ok(Cube { scan, det, px, scan_step: step(&axes[1]), det_step: step(&axes[3]), mask, quad: false, data, frames: Frames::Chunks { at, deflate, shuffle, blosc } });
     }
     Err("no 4D-STEM data in file".into())
 }

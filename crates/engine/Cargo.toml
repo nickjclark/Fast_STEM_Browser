@@ -17,6 +17,8 @@ mp4 = ["fsb_save/mp4"]
 [dependencies]
 fsb_colormaps.workspace = true
 hdf5-pure.workspace = true
+# Blosc-compressed 4D frames: its decoders (BloscLZ, LZ4, Snappy, zlib, Zstd; all pure Rust).
+rust-hdf5 = { workspace = true, features = ["blosc", "zstd"] }
 openreadout-em.workspace = true
 serde_json.workspace = true
 serde = { version = "1", features = ["derive"] }
@@ -41,7 +43,6 @@ ureq = "=3.5.2"
 zip = { version = "=0.6.6", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
-rust-hdf5.workspace = true
 gif.workspace = true
 mp4.workspace = true
 

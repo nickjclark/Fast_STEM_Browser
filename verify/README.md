@@ -22,6 +22,7 @@ each file. The Rust tools they call are in `crates/devtools`, one program built 
 | `element_map_check.py` | The Element map box on an EDS file with HyperSpy's integration window (the counts read with h5py) | `fsb_devtools element_map_check <folder> <file.emd> <elements>...`, then `python -I engine/element_map_check.py <file.emd> <folder> <exspy xray_lines.json>` |
 | `tiff_reference.py` | Writes tifffile's reading of a folder of TIFFs, which the TIFF test then compares with this program's | `python engine/tiff_reference.py <folder>`, then `TIFF_TEST_DIR=<folder> cargo test -p fsb_engine --test tiff` |
 | `npy_reference.py` | numpy's reading of a folder of `.npy` files (and arrays of every type and order it writes there), which the NumPy test then compares with this program's | `python -I engine/npy_reference.py <folder>`, then `NPY_TEST_DIR=<folder> cargo test -p fsb_engine --test npy` |
+| `blosc_files.py` | Writes the small Blosc-compressed 4D files (every codec, byte and bit shuffle) in `crates/engine/tests/blosc`, made by c-blosc, which the 4D tests read | `python -I verify/engine/blosc_files.py crates/engine/tests/blosc` |
 
 ## Patch-PCA, spectrum-image PCA and peak search (`pca/`)
 

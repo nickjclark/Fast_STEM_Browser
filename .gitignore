@@ -14,6 +14,7 @@ build-share/
 *.blo
 *.h5
 *.hdf5
+!crates/engine/tests/blosc/*.hdf5
 *.hspy
 *.zspy
 *.npy

@@ -365,3 +365,58 @@ fn a_disc_and_a_ring_collect_the_right_pixels() {
     let corner = Detector::ring([10, 10], 0.0, 0.0, 0.0, 2.0);
     assert_eq!(corner.pixels.len(), 3);
 }
+
+#[test]
+fn blosc_frames_read_with_every_codec_and_shuffle() {
+    // Made by c-blosc through h5py and hdf5plugin (verify/engine/blosc_files.py): 2 x 3 patterns
+    // of 16 x 20, a disc different at each position on a low background.
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/blosc");
+    let files = [
+        ("u8_blosclz_byte", Px::U8, 1.0), ("u16_blosclz_byte", Px::U16, 307.0), ("u16_lz4_bit", Px::U16, 307.0),
+        ("u16_lz4hc_none", Px::U16, 307.0), ("u16_snappy_byte", Px::U16, 307.0), ("u16_zlib_byte", Px::U16, 307.0),
+        ("u32_zstd_bit", Px::U32, 80021.0),
+    ];
+    for (name, px, k) in files {
+        let cube = open(&dir.join(format!("blosc_{name}.hdf5"))).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!((cube.scan, cube.det, cube.px), ([2, 3], [16, 20], px), "{name}");
+        for (y, x) in (0..2).flat_map(|y| (0..3).map(move |x| (y, x))) {
+            let want: Vec<f32> = (0..16 * 20).map(|i| {
+                let (r, c) = ((i / 20) as i64, (i % 20) as i64);
+                let d2 = (r - 8).pow(2) + (c - 10).pow(2);
+                let v = if d2 < 36 { 50 + 3 * y as i64 + x as i64 + d2 } else { (r * c + y as i64) % 3 };
+                v as f32 * k
+            }).collect();
+            assert_eq!(cube.pattern(y, x).unwrap(), want, "{name} at {y}, {x}");
+        }
+        // Read by every core at once, as a pass does.
+        let sums = cube.sums(&Stop::never()).unwrap();
+        let want = cube.pattern(1, 2).unwrap().iter().map(|v| *v as f64).sum::<f64>();
+        assert!((sums[5] as f64 - want).abs() <= want * 1e-6, "{name}: {} {want}", sums[5]);
+    }
+}
+
+#[test]
+fn blosc_codecs_that_cannot_be_read_are_named() {
+    // A Blosc header: version, codec version, flags (the codec in the top three bits), type size.
+    assert!(blosc_codec_check(&[2, 1, 4 << 5 | 1, 2, 0, 0, 0, 0]).is_ok());
+    assert_eq!(blosc_codec_check(&[2, 1, 6 << 5, 2]).unwrap_err(), "4D data compressed with Blosc's codec number 6, which can't be read");
+    assert!(blosc_codec_check(&[4, 1, 0, 2]).unwrap_err().contains("Blosc 2"));
+}
+
+#[test]
+fn the_record_beside_a_4d_hdf5_file_is_found() {
+    // `scan_metadata.hdf` beside `scan_4D.hdf5`, as Diamond's ePSIC writes them.
+    let dir = std::env::temp_dir().join(format!("stem_record_4d_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = dir.join("scan_4D.hdf5");
+    std::fs::write(&data, b"x").unwrap();
+    let f = rust_hdf5::H5File::create(dir.join("scan_metadata.hdf")).unwrap();
+    let g = f.create_group("metadata").unwrap();
+    g.new_dataset::<f64>().shape([1]).create("ht_value(V)").unwrap().write_raw(&[80000.0f64]).unwrap();
+    g.new_dataset::<f64>().shape([1]).create("step_size(m)").unwrap().write_raw(&[5.2e-11f64]).unwrap();
+    g.new_dataset::<f64>().shape([1]).create("convergence_semi-angle(rad)").unwrap().write_raw(&[0.03174f64]).unwrap();
+    f.close().unwrap();
+    let m = microscope(&data);
+    assert_eq!((m.volts, m.step_m, m.semi_angle), (Some(80000.0), Some(5.2e-11), Some(0.03174)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
