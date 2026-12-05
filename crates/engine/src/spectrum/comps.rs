@@ -134,20 +134,54 @@ pub(crate) fn item_name(s: &EelsSignal) -> String {
     }
 }
 
-/// The cube rebuilt from the first `n` of `c` (made over the whole scan of `orig`), in counts:
-/// with the zero level added back to every value.
-pub(crate) fn rebuilt(orig: &EelsSignal, c: &Comps, n: usize) -> Result<EelsSignal, String> {
+/// The cube rebuilt from the components `picked` (from 0) of `c` (made over the whole scan of
+/// `orig`), in counts: with the zero level added back to every value.
+pub(crate) fn rebuilt(orig: &EelsSignal, c: &Comps, picked: &[usize]) -> Result<EelsSignal, String> {
     if c.rect != Rect::full(orig.nx, orig.ny) {
         return Err("Only components of the whole image can be rebuilt".into());
     }
-    let n = n.clamp(1, c.spectra.len());
-    let (mut spectra, mut maps) = (c.spectra[..n].to_vec(), c.maps[..n].to_vec());
+    let picked: Vec<usize> = picked.iter().copied().filter(|&k| k < c.spectra.len()).collect();
+    if picked.is_empty() {
+        return Err("No components ticked".into());
+    }
+    let mut spectra: Vec<Vec<f32>> = picked.iter().map(|&k| c.spectra[k].clone()).collect();
+    let mut maps: Vec<Vec<f32>> = picked.iter().map(|&k| c.maps[k].clone()).collect();
     // The level as one more component: the same on every channel, one at every position.
     if c.level != 0.0 {
         spectra.push(vec![c.level; c.energy.channels]);
         maps.push(vec![1.0; orig.nx * orig.ny]);
     }
-    orig.from_components(c.energy.clone(), spectra, maps, &format!("rebuilt from {n}")).map_err(|e| e.to_string())
+    let names: Vec<usize> = picked.iter().map(|k| k + 1).collect();
+    orig.from_components(c.energy.clone(), spectra, maps, &format!("rebuilt from {}", crate::fourd::boxes::list_text(&names))).map_err(|e| e.to_string())
+}
+
+/// The cube `orig` less the components `picked` (from 0) of `c`, found in its `channels` (binned
+/// as `c`'s energy axis is) over the whole scan: everything else stays. A binned channel's value
+/// is shared evenly between the channels added into it.
+pub(crate) fn removed(orig: &std::sync::Arc<EelsSignal>, c: &Comps, picked: &[usize], channels: std::ops::Range<usize>) -> Result<EelsSignal, String> {
+    if c.rect != Rect::full(orig.nx, orig.ny) {
+        return Err("Only components of the whole image can be rebuilt".into());
+    }
+    let picked: Vec<usize> = picked.iter().copied().filter(|&k| k < c.spectra.len()).collect();
+    if picked.is_empty() {
+        return Err("No components ticked".into());
+    }
+    let bin = (channels.len() / c.energy.channels.max(1)).max(1);
+    let whole = |s: &Vec<f32>| -> Vec<f32> {
+        let mut out = vec![0.0f32; orig.ne];
+        for (j, v) in s.iter().enumerate() {
+            for q in 0..bin {
+                if let Some(o) = out.get_mut(channels.start + j * bin + q) {
+                    *o = v / bin as f32;
+                }
+            }
+        }
+        out
+    };
+    let spectra = picked.iter().map(|&k| whole(&c.spectra[k])).collect();
+    let maps = picked.iter().map(|&k| c.maps[k].clone()).collect();
+    let names: Vec<usize> = picked.iter().map(|k| k + 1).collect();
+    Ok(orig.less(spectra, maps, &format!("less {}", crate::fourd::boxes::list_text(&names))))
 }
 
 /// A map of `rect` as an image of the whole scan, the rest at the map's lowest value.

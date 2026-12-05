@@ -15,7 +15,7 @@ pub use detector::VirtualDetector;
 pub use mean_pattern::MeanPattern;
 pub use prepare::Prepare;
 pub use profile::PatternProfile;
-pub use reduce::FourDReduce;
+pub use reduce::{FourDReduce, WAYS, list_text, rebuild_of, rebuild_text, upgrade_rebuild};
 pub use ssb::Ssb;
 
 /// Runs `work` in the heavy lane with the progress it reports (`fourd::report`) going to the job's

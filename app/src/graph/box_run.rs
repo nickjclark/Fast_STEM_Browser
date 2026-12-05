@@ -21,6 +21,27 @@ fn same_image(a: &Option<Image>, b: &Option<Image>) -> bool {
     }
 }
 
+/// The components ticked (from 1), in order.
+fn ticked_list(v: &Value) -> Vec<usize> {
+    let mut t = v.numbers();
+    t.sort_unstable();
+    t.dedup();
+    t
+}
+
+/// Settings with the ticks of the strip of components (from 0) written into their list at
+/// `at.0`, and the old tick at `at.1` cleared.
+pub(crate) fn with_ticks(v: &Params, at: (usize, usize), ticks: &[bool]) -> Params {
+    let mut new = v.clone();
+    if let Some(x) = new.get_mut(at.0) {
+        *x = Value::Weights(ticks.iter().enumerate().filter(|t| *t.1).map(|t| (t.0 + 1) as f64).collect());
+    }
+    if let Some(x) = new.get_mut(at.1) {
+        *x = Value::Choice(0);
+    }
+    new
+}
+
 /// How many times a button has been pressed: the count its setting holds.
 pub(crate) fn presses(v: &Value) -> u64 {
     match v {
@@ -70,6 +91,51 @@ impl LayerPanel {
             let seq = self.link.comp_now.as_ref().map_or(0, |o| o.seq) + 1;
             self.link.comp_now = Some(CompNow { file, tool: c.tool, frame: c.frame, pattern, curves: curves.cloned(), maps, seq });
         }
+    }
+
+    /// Rebuild, Keep or Remove, and what is ticked, for a box that finds components. Rebuild is
+    /// on or off; with it on the rebuilt data follows the ticks.
+    fn rebuild_controls(&mut self, ui: &mut egui::Ui, p: &Pal, id: u64, def: &Arc<dyn BoxDef>, vals: &mut Params) -> Touched {
+        let mut t = Touched::default();
+        let Some((on_at, way_at, list_at, old_at)) = def.rebuild_settings().filter(|s| vals.len() > s.0.max(s.1).max(s.2).max(s.3)) else { return t };
+        let ticked = ticked_list(&vals[list_at]);
+        let (on, remove) = (vals[on_at].choice() & 1 == 1, vals[way_at].choice() == 1);
+        let to_global = ui.ctx().layer_transform_to_global(ui.layer_id());
+        let place = |r: egui::Rect| to_global.map_or(r, |g| g * r);
+        ui.horizontal(|ui| {
+            let b = ui.add_enabled(!ticked.is_empty(), egui::Button::new("Rebuild").selected(on && !ticked.is_empty()).small());
+            self.note_rect(format_args!("box_rebuild:{id}"), place(b.rect));
+            if b.clicked() {
+                vals[on_at] = Value::Choice(!on as usize);
+                vals[old_at] = Value::Choice(0);
+                t |= Touched::SET;
+            }
+            for (k, name) in fsb_engine::fourd::boxes::WAYS.iter().enumerate() {
+                let w = ui.selectable_label(remove == (k == 1), RichText::new(*name).size(11.5));
+                self.note_rect(format_args!("box_way:{id}:{k}"), place(w.rect));
+                if w.clicked() && remove != (k == 1) {
+                    vals[way_at] = Value::Choice(k);
+                    vals[old_at] = Value::Choice(0);
+                    t |= Touched::SET;
+                }
+            }
+            if !ticked.is_empty() {
+                ui.label(RichText::new(fsb_engine::fourd::boxes::rebuild_text(remove, &ticked)).size(11.5).color(p.text2));
+            }
+        });
+        t
+    }
+
+    /// For the strip of components of `tool` (`count` of them): its file, settings, the places of
+    /// its list of ticks and of the old tick, and which are ticked; None for a box that does not
+    /// rebuild.
+    pub(crate) fn strip_ticks(&self, tool: BoxId, count: usize) -> Option<(u64, Params, (usize, usize), Vec<bool>)> {
+        let file = self.source.as_ref()?.id.0;
+        let What::Box(def) = &self.book.recipes.get(&file)?.graph().node(tool)?.what else { return None };
+        let (_, _, at, old) = def.rebuild_settings()?;
+        let v = self.box_params(file, tool)?;
+        let t = ticked_list(v.get(at)?);
+        Some((file, v, (at, old), (1..=count).map(|c| t.contains(&c)).collect()))
     }
 
     /// Starts the boxes whose Run was pressed.
@@ -164,6 +230,7 @@ impl LayerPanel {
             }
             _ => {}
         }
+        t |= self.rebuild_controls(ui, p, id, def, vals);
         if let Some((setting, label)) = def.button() {
             let button = ui.small_button(label);
             let to_global = ui.ctx().layer_transform_to_global(ui.layer_id());

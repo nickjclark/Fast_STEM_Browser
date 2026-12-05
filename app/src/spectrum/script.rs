@@ -377,6 +377,21 @@ fn pca_steps() -> Vec<Act> {
             let picture = matches!((picture(a), stored(st, "map", 2)), (Some(p), Some(w)) if near(&p, w));
             picture && a.layers.comp_now().is_some_and(|c| c.frame == 2) && curve_is(a, 2, stored(st, "spectrum", 2))
         }),
+        // The first two ticked by a drag across their ticks; one Undo step takes the drag back.
+        Do(|_, _, ev| ev.extend(drag_events(pos("spectrum_strip_tick:0"), pos("spectrum_strip_tick:1"), 6))),
+        Wait(10),
+        Settled,
+        Check("a drag across the first two ticks ticks both", |a, _| {
+            let (Some(file), Some(pca)) = (a.layers.file_on_screen().map(|f| f.0), box_of(a, "spectrum_pca")) else { return false };
+            a.layers.box_params(file, pca).is_some_and(|v| v[SpectrumReduce::TICKED].numbers() == [1, 2] && v[SpectrumReduce::REBUILD].choice() == 0)
+        }),
+        Events(key(egui::Key::Z, true)),
+        Wait(12),
+        Settled,
+        Check("one Undo takes the ticks back", |a, _| {
+            let (Some(file), Some(pca)) = (a.layers.file_on_screen().map(|f| f.0), box_of(a, "spectrum_pca")) else { return false };
+            a.layers.box_params(file, pca).is_some_and(|v| v[SpectrumReduce::TICKED].numbers().is_empty())
+        }),
         // A rectangle dragged on the image, then In the rectangle ticked: the box takes the rectangle.
         Do(|a, _, ev| {
             let (Some(s), Some(r)) = (signal(a), places::get("4d_image")) else { return };

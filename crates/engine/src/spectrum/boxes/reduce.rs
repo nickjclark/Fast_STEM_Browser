@@ -1,16 +1,16 @@
 //! The PCA and NMF boxes for a spectrum image: components of its spectra, their maps over the
-//! scan, and the spectrum image rebuilt from the first few of them.
+//! scan, and the spectrum image rebuilt from those ticked, or with those ticked taken away.
 
 use std::sync::{Arc, Weak};
 
 use super::energy_window::EnergyWindow;
 use super::sum_spectrum::SumSpectrum;
 use super::{controlled, fed, signal_in};
-use crate::fourd::boxes::reporting;
+use crate::fourd::boxes::{WAYS, rebuild_of, rebuild_text, reporting, upgrade_rebuild};
 use crate::fourd::reduce::Method;
 use crate::graph::{BoxDef, Curves, Data, DataKind, Feed, Frames, Image, InputDef, Job, Made, OutputDef, Part, Runs, Shape, Values};
 use crate::filters::{FilterError, Kind, ParamDef, Params, Quality, SlowReport, Unit, Value};
-use crate::spectrum::{Comps, MOST_COMPS, rebuilt, run_nmf, run_pca, whole_map};
+use crate::spectrum::{Comps, MOST_COMPS, rebuilt, removed, run_nmf, run_pca, whole_map};
 use crate::spectrum::{EelsSignal, PcaRegion, Rect};
 
 /// PCA or NMF of a spectrum image's spectra: all of them, or those In the rectangle and In the
@@ -44,11 +44,16 @@ impl SpectrumReduce {
     pub const IN_WINDOW: usize = 3;
     pub const FROM: usize = 4;
     pub const TO: usize = 5;
-    pub const REBUILD: usize = 6;
-    pub const REBUILD_FROM: usize = 7;
+    /// Rebuild from and First components, as earlier versions stored them: read into the ticks.
+    pub const OLD_REBUILD: usize = 6;
+    pub const OLD_FIRST: usize = 7;
     pub const POISSON: usize = 8;
     pub const ZERO_LEVEL: usize = 9;
     pub const LEVEL: usize = 10;
+    /// Rebuild on or off, Keep or Remove, and the components ticked (from 1).
+    pub const REBUILD: usize = 11;
+    pub const WAY: usize = 12;
+    pub const TICKED: usize = 13;
 
     pub fn pca() -> Self {
         SpectrumReduce { method: Method::Pca }
@@ -76,9 +81,10 @@ impl SpectrumReduce {
         Self::ticked(v, Self::ZERO_LEVEL).then(|| v.get(Self::LEVEL).map_or(0.0, |v| v.num()) as f32).filter(|l| l.is_finite())
     }
 
-    /// How many components the spectrum image is rebuilt from, if it is.
-    fn rebuild(v: &Params) -> Option<usize> {
-        Self::ticked(v, Self::REBUILD).then(|| v.get(Self::REBUILD_FROM).map_or(1.0, |v| v.num()).round().max(1.0) as usize)
+    /// Whether the ticked components are taken away, and those ticked (from 1), if the spectrum
+    /// image is rebuilt.
+    fn rebuild(v: &Params) -> Option<(bool, Vec<usize>)> {
+        rebuild_of(v, Self::REBUILD, Self::WAY, Self::TICKED)
     }
 
     /// The scan positions and channels the settings leave for the decomposition. A rectangle
@@ -152,11 +158,14 @@ impl BoxDef for SpectrumReduce {
             ParamDef { label: "In the energy window", kind: Kind::Flags(&["In the energy window"]), default: Value::Choice(0), show_if: None },
             ParamDef { label: "From", kind: energy.clone(), default: Value::Num(f64::NAN), show_if: Some((Self::IN_WINDOW, &[1])) },
             ParamDef { label: "To", kind: energy, default: Value::Num(f64::NAN), show_if: Some((Self::IN_WINDOW, &[1])) },
-            ParamDef { label: "Rebuild from", kind: Kind::Flags(&["Rebuild from"]), default: Value::Choice(0), show_if: Some((Self::IN_RECTANGLE, &[0])) },
-            ParamDef { label: "First components", kind: count, default: Value::Num(1.0), show_if: Some((Self::REBUILD, &[1])) },
+            ParamDef { label: "Rebuild from", kind: Kind::Flags(&["Rebuild from"]), default: Value::Choice(0), show_if: Some((Self::OLD_REBUILD, &[])) },
+            ParamDef { label: "First components", kind: count, default: Value::Num(1.0), show_if: Some((Self::OLD_REBUILD, &[])) },
             ParamDef { label: "Poisson", kind: Kind::Flags(&["Poisson"]), default: Value::Choice((self.method == Method::Nmf) as usize), show_if: None },
             ParamDef { label: "Zero level", kind: Kind::Flags(&["Zero level"]), default: Value::Choice(0), show_if: None },
             ParamDef { label: "Level", kind: Kind::Typed { min: -1e12, max: 1e12, suffix: "" }, default: Value::Num(0.0), show_if: Some((Self::ZERO_LEVEL, &[1])) },
+            ParamDef { label: "Rebuild", kind: Kind::Flags(&["Rebuild"]), default: Value::Choice(0), show_if: Some((Self::REBUILD, &[])) },
+            ParamDef { label: "Keep or remove", kind: Kind::Choice(WAYS), default: Value::Choice(0), show_if: Some((Self::REBUILD, &[])) },
+            ParamDef { label: "Rebuild components", kind: Kind::Points, default: Value::Weights(Vec::new()), show_if: None },
         ]
     }
     fn shapes(&self, v: &Params, inputs: &[Vec<Feed>]) -> Vec<Shape> {
@@ -199,8 +208,10 @@ impl BoxDef for SpectrumReduce {
             Data::Spectrum(Arc::new(Curves { start: comps.energy.offset, step: comps.energy.dispersion, unit: comps.energy.unit.clone(), value_unit: String::new(), each }))
         });
         let rebuilt_data = if want(2) {
-            Some(match Self::rebuild(job.v) {
-                Some(n) if comps.rect == Rect::full(sig.nx, sig.ny) => Data::SpectrumImage(Arc::new(rebuilt(&sig, &comps, n).map_err(FilterError::Msg)?)),
+            let picked = Self::rebuild(job.v).map(|(remove, t)| (remove, t.iter().map(|c| c - 1).filter(|&c| c < shown).collect::<Vec<usize>>())).filter(|(_, t)| !t.is_empty());
+            Some(match picked {
+                Some((false, p)) if comps.rect == Rect::full(sig.nx, sig.ny) => Data::SpectrumImage(Arc::new(rebuilt(&sig, &comps, &p).map_err(FilterError::Msg)?)),
+                Some((true, p)) if comps.rect == Rect::full(sig.nx, sig.ny) => Data::SpectrumImage(Arc::new(removed(&sig, &comps, &p, region.channels.clone()).map_err(FilterError::Msg)?)),
                 Some(_) => {
                     *job.note.lock().unwrap() = Some("Only components of the whole image can be rebuilt".into());
                     Data::SpectrumImage(sig.clone())
@@ -240,8 +251,8 @@ impl BoxDef for SpectrumReduce {
         if let Some(l) = Self::level(v) {
             s += &format!(", Zero level {l}");
         }
-        if let Some(n) = Self::rebuild(v) {
-            s += &format!(", Rebuild from {n}");
+        if let Some(t) = Self::rebuild(v) {
+            s += &format!(", {}", rebuild_text(t.0, &t.1));
         }
         s
     }
@@ -256,7 +267,14 @@ impl BoxDef for SpectrumReduce {
     }
     /// The rebuilt spectrum image is made from the components kept.
     fn readout_settings(&self, _: &Params) -> &'static [usize] {
-        &[Self::REBUILD, Self::REBUILD_FROM]
+        &[Self::REBUILD, Self::WAY, Self::TICKED]
+    }
+    fn rebuild_settings(&self) -> Option<(usize, usize, usize, usize)> {
+        Some((Self::REBUILD, Self::WAY, Self::TICKED, Self::OLD_REBUILD))
+    }
+    /// Rebuild from the first N, as stored before, is the first N ticked.
+    fn upgrade(&self, v: &mut Params) {
+        upgrade_rebuild(v, (Self::OLD_REBUILD, Self::OLD_FIRST), (Self::REBUILD, Self::TICKED));
     }
     fn components(&self) -> Option<(&'static str, &'static str)> {
         Some((Self::MAPS, Self::SPECTRA))
@@ -267,7 +285,7 @@ impl BoxDef for SpectrumReduce {
     fn bar(&self) -> bool {
         true
     }
-    /// A row with Rebuild from ticked leaves by the rebuilt spectrum image.
+    /// A row that rebuilds leaves by the rebuilt spectrum image.
     fn default_output(&self, v: &Params) -> usize {
         if Self::rebuild(v).is_some() { 2 } else { 0 }
     }
@@ -281,22 +299,46 @@ mod tests {
     use crate::spectrum::{Control, Floor, decompose_binned, nmf};
     use crate::filters::Stop;
 
+    /// The settings, rebuilt from the first `rebuild` if given.
     fn settings(k: usize, rect: Option<[f64; 4]>, window: Option<(f64, f64)>, rebuild: Option<usize>) -> Params {
-        vec![
+        let v = vec![
             Value::Num(k as f64),
             Value::Choice(rect.is_some() as usize),
             Value::Weights(rect.map_or(Vec::new(), |r| r.to_vec())),
             Value::Choice(window.is_some() as usize),
             Value::Num(window.map_or(f64::NAN, |w| w.0)),
             Value::Num(window.map_or(f64::NAN, |w| w.1)),
-            Value::Choice(rebuild.is_some() as usize),
-            Value::Num(rebuild.unwrap_or(1) as f64),
-        ]
+        ];
+        match rebuild {
+            Some(n) => ticks(v, &(1..=n).collect::<Vec<_>>(), false),
+            None => v,
+        }
+    }
+
+    /// `v` with the settings after it at PCA's defaults, up to `n` of them.
+    fn padded(mut v: Params, n: usize) -> Params {
+        let d = SpectrumReduce::pca().params(&[]);
+        while v.len() < n {
+            v.push(d[v.len()].default.clone());
+        }
+        v
+    }
+
+    /// `v` rebuilt from the components `t` (from 1), kept or taken away.
+    fn ticks(v: Params, t: &[usize], remove: bool) -> Params {
+        let mut v = padded(v, SpectrumReduce::TICKED + 1);
+        v[SpectrumReduce::REBUILD] = Value::Choice(1);
+        v[SpectrumReduce::WAY] = Value::Choice(remove as usize);
+        v[SpectrumReduce::TICKED] = Value::Weights(t.iter().map(|c| *c as f64).collect());
+        v
     }
 
     /// The settings with Poisson and the zero level as given.
-    fn with(mut v: Params, poisson: bool, level: Option<f64>) -> Params {
-        v.extend([Value::Choice(poisson as usize), Value::Choice(level.is_some() as usize), Value::Num(level.unwrap_or(0.0))]);
+    fn with(v: Params, poisson: bool, level: Option<f64>) -> Params {
+        let mut v = padded(v, SpectrumReduce::LEVEL + 1);
+        v[SpectrumReduce::POISSON] = Value::Choice(poisson as usize);
+        v[SpectrumReduce::ZERO_LEVEL] = Value::Choice(level.is_some() as usize);
+        v[SpectrumReduce::LEVEL] = Value::Num(level.unwrap_or(0.0));
         v
     }
 
@@ -393,7 +435,7 @@ mod tests {
         let kept = Slot::default();
         let want = {
             let c = maths_pca(&sig, &PcaRegion::full(&sig));
-            rebuilt(&sig, &c, 2).unwrap()
+            rebuilt(&sig, &c, &[0, 1]).unwrap()
         };
         let m = made(&SpectrumReduce::pca(), &sig, &settings(3, None, None, Some(2)), &kept);
         let Some(Data::SpectrumImage(r)) = &m[2] else { panic!("no spectrum image") };
@@ -412,6 +454,46 @@ mod tests {
         let out = SpectrumReduce::pca().run(&job, &mut |_: Made, _: Quality| {}).unwrap();
         assert!(matches!(&out[2], Some(Data::SpectrumImage(s)) if Arc::ptr_eq(s, &sig)));
         assert!(note.lock().unwrap().is_some());
+    }
+
+    #[test]
+    fn a_rebuild_from_a_set_is_the_sum_of_its_maps_times_spectra_and_remove_is_the_rest() {
+        let sig = Arc::new(signal());
+        for (def, window) in [(SpectrumReduce::pca(), None), (SpectrumReduce::nmf(), None), (SpectrumReduce::pca(), Some((102.0, 114.5)))] {
+            let kept = Slot::default();
+            let keep = made(&def, &sig, &ticks(settings(3, None, window, None), &[1, 3], false), &kept);
+            let c = found(&kept);
+            let Some(Data::SpectrumImage(keep)) = &keep[2] else { panic!("no spectrum image") };
+            let rest = made(&def, &sig, &ticks(settings(3, None, window, None), &[1, 3], true), &kept);
+            let Some(Data::SpectrumImage(rest)) = &rest[2] else { panic!("no spectrum image") };
+            assert_eq!(rest.ne, sig.ne);
+            // The channels the components were found in, from the first.
+            let start = if window.is_some() { SpectrumReduce::region(&settings(3, None, window, None), &sig).channels.start } else { 0 };
+            for (x, y) in [(0, 0), (5, 3), (7, 5)] {
+                let i = y * sig.nx + x;
+                let part: Vec<f64> = (0..c.energy.channels).map(|j| c.maps[0][i] as f64 * c.spectra[0][j] as f64 + c.maps[2][i] as f64 * c.spectra[2][j] as f64).collect();
+                let (got, data, left) = (keep.spectrum(x, y).unwrap(), sig.spectrum(x, y).unwrap(), rest.spectrum(x, y).unwrap());
+                for j in 0..c.energy.channels {
+                    assert!((got[j] - part[j]).abs() < 1e-4 * part[j].abs().max(1.0), "rebuilt {} against {}", got[j], part[j]);
+                    assert!((left[start + j] - (data[start + j] - part[j])).abs() < 1e-3 * data[start + j].abs().max(1.0), "removed {} against {}", left[start + j], data[start + j] - part[j]);
+                }
+                // Outside the channels they were found in, the data as it was.
+                for e in (0..sig.ne).filter(|e| *e < start || *e >= start + c.energy.channels) {
+                    assert_eq!(left[e], data[e]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_old_rebuild_from_the_first_n_loads_as_those_ticked() {
+        let def: Arc<dyn BoxDef> = Arc::new(SpectrumReduce::nmf());
+        let mut v = padded(settings(4, None, None, None), SpectrumReduce::TICKED + 1);
+        v[SpectrumReduce::OLD_REBUILD] = Value::Choice(1);
+        v[SpectrumReduce::OLD_FIRST] = Value::Num(2.0);
+        def.upgrade(&mut v);
+        assert_eq!((v[SpectrumReduce::REBUILD].choice(), v[SpectrumReduce::TICKED].numbers()), (1, vec![1, 2]));
+        assert_eq!(def.default_output(&v), 2);
     }
 
     #[test]
@@ -532,7 +614,7 @@ mod tests {
         let level = 15.0;
         let a = dense(&sig, |v| (v - level).max(0.0));
         let kept = Slot::default();
-        let m = made(&SpectrumReduce::pca(), &sig, &with(settings(3, None, None, Some(32)), false, Some(level)), &kept);
+        let m = made(&SpectrumReduce::pca(), &sig, &with(settings(32, None, None, Some(32)), false, Some(level)), &kept);
         let c = found(&kept);
         pca_is(&c, &a, None);
         assert_eq!(c.level, level as f32);
@@ -596,7 +678,7 @@ mod tests {
         let outs = p.outputs(&Vec::new(), &[]).into_iter().map(|o| (o.name, o.kind)).collect::<Vec<_>>();
         assert_eq!(outs, [("Maps".to_string(), DataKind::Image), ("Spectra".to_string(), DataKind::Spectrum), ("Rebuilt".to_string(), DataKind::SpectrumImage)]);
         let labels = p.params(&[]).iter().map(|d| d.label).collect::<Vec<_>>();
-        assert_eq!(labels, ["Components", "In the rectangle", "Rectangle", "In the energy window", "From", "To", "Rebuild from", "First components", "Poisson", "Zero level", "Level"]);
+        assert_eq!(labels, ["Components", "In the rectangle", "Rectangle", "In the energy window", "From", "To", "Rebuild from", "First components", "Poisson", "Zero level", "Level", "Rebuild", "Keep or remove", "Rebuild components"]);
         // NMF is Poisson-weighted and PCA not, unless the setting says otherwise; no zero level.
         let defaults = |d: &Arc<dyn BoxDef>| d.params(&[]).into_iter().map(|p| p.default).collect::<Vec<_>>();
         assert_eq!((defaults(&p)[SpectrumReduce::POISSON].choice(), defaults(&n)[SpectrumReduce::POISSON].choice(), defaults(&n)[SpectrumReduce::ZERO_LEVEL].choice()), (0, 1, 0));
@@ -605,7 +687,8 @@ mod tests {
         assert_eq!((p.components(), n.components(), p.bar()), (Some(("maps", "spectra")), Some(("maps", "spectra")), true));
         assert_eq!(p.summary(&settings(4, None, None, None), &[]), "4 components");
         assert_eq!(n.summary(&settings(1, Some([0.0; 4]), Some((1.0, 2.0)), None), &[]), "1 component, In the rectangle, In the energy window, Poisson");
-        assert_eq!(p.summary(&settings(4, None, None, Some(2)), &[]), "4 components, Rebuild from 2");
+        assert_eq!(p.summary(&settings(4, None, None, Some(2)), &[]), "4 components, Rebuild from 1, 2");
+        assert_eq!(p.summary(&ticks(settings(4, None, None, None), &[4, 1, 2, 3], true), &[]), "4 components, Remove 1–4");
         assert_eq!((p.default_output(&settings(4, None, None, None)), p.default_output(&settings(4, None, None, Some(3))), p.leaves_by(&settings(4, None, None, Some(3)))), (0, 2, "rebuilt".to_string()));
         let sig = signal();
         let feed = vec![vec![Feed { shape: Shape::SpectrumImage { nx: sig.nx, ny: sig.ny, energy: sig.energy.clone(), step: Some((0.25, "nm".into())) }, v: Vec::new() }]];

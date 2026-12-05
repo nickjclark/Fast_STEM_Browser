@@ -18,7 +18,7 @@ mod canvas;
 pub(crate) mod glue;
 pub(crate) mod asking;
 pub(crate) mod follow;
-mod box_run;
+pub(crate) mod box_run;
 mod box_settings;
 mod controls;
 pub(crate) use controls::LOG_FROM_ZERO;

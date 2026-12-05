@@ -65,8 +65,9 @@ impl SpecUi {
         }
     }
 
-    /// The components under the panes: the scree plot, then each component's map with its number
-    /// and share. Clicking one shows its map as the picture and its spectrum on the left.
+    /// The components under the panes: the scree plot, then each component's map with its tick,
+    /// number and share. Clicking one shows its map as the picture and its spectrum on the left;
+    /// the ticks choose those the spectrum image is rebuilt from.
     pub(super) fn strip(&mut self, env: &Around, ui: &mut egui::Ui, rect: Rect) {
         let p = env.pal;
         let Some(c) = env.comps().cloned() else { return };
@@ -103,8 +104,20 @@ impl SpecUi {
         }
         env.layers.note_rect("spectrum_strip_items", rest);
         let tex = self.comp_tex.as_ref().map_or(&[][..], |(_, t)| t.as_slice());
-        if let Some(k) = crate::components::strip(ui, rest, &p, "spectrum components", tex, &report.scree, Some(c.frame), 0) {
+        let ticks = env.layers.strip_ticks(c.tool, tex.len());
+        let out = crate::components::strip(ui, rest, &p, "spectrum components", tex, &report.scree, Some(c.frame), ticks.as_ref().map(|t| t.3.as_slice()));
+        for (k, r) in out.ticks.iter().enumerate() {
+            env.layers.note_rect(format_args!("spectrum_strip_tick:{k}"), *r);
+        }
+        if let Some(k) = out.clicked {
             self.tell(Event::SetComp(c.tool, k));
+        }
+        if let (Some(new), Some((file, v, at, _))) = (out.ticked, ticks) {
+            let new = crate::graph::box_run::with_ticks(&v, at, &new);
+            if new != v {
+                self.tell(Event::SetBox(file, c.tool.0, new));
+                self.tell(Event::PaneChanged { dragging: false, released: true });
+            }
         }
     }
 }

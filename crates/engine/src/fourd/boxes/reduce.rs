@@ -1,5 +1,5 @@
 //! The PCA and NMF boxes for a 4D scan: components of the patterns, their maps over the scan, and
-//! the scan rebuilt from the first few of them.
+//! the scan rebuilt from those ticked, or with those ticked taken away.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -28,9 +28,14 @@ impl FourDReduce {
     /// The places of its settings.
     pub const COMPONENTS: usize = 0;
     pub const REGION: usize = 1;
-    pub const REBUILD: usize = 2;
-    pub const REBUILD_FROM: usize = 3;
+    /// Rebuild from and First components, as earlier versions stored them: read into the ticks.
+    pub const OLD_REBUILD: usize = 2;
+    pub const OLD_FIRST: usize = 3;
     pub const POISSON: usize = 4;
+    /// Rebuild on or off, Keep or Remove, and the components ticked (from 1).
+    pub const REBUILD: usize = 5;
+    pub const WAY: usize = 6;
+    pub const TICKED: usize = 7;
     pub const REGIONS: &'static [&'static str] = &["Whole pattern", "Inside disc", "Outside disc"];
     /// Where Outside disc starts, in the disc's radii: the disc's own rim is bright.
     pub const OUTSIDE_FROM: f64 = 1.2;
@@ -53,9 +58,10 @@ impl FourDReduce {
         v.get(Self::REGION).map_or(0, |v| v.choice()).min(Self::REGIONS.len() - 1)
     }
 
-    /// How many components the scan is rebuilt from, if it is.
-    fn rebuild(v: &Params) -> Option<usize> {
-        v.get(Self::REBUILD).is_some_and(|v| v.choice() & 1 == 1).then(|| v.get(Self::REBUILD_FROM).map_or(1.0, |v| v.num()).round().max(1.0) as usize)
+    /// Whether the ticked components are taken away, and those ticked (from 1), if the scan is
+    /// rebuilt.
+    fn rebuild(v: &Params) -> Option<(bool, Vec<usize>)> {
+        rebuild_of(v, Self::REBUILD, Self::WAY, Self::TICKED)
     }
 
     /// Whether the data is Poisson-scaled first: by default for NMF, not for PCA.
@@ -266,7 +272,7 @@ impl FourDReduce {
     }
 
     /// The outputs for components found from `scan`'s patterns.
-    fn made(&self, v: &Params, scan: &Scan, r: &Reduced, wanted: &[bool]) -> Made {
+    fn made(&self, v: &Params, scan: &Scan, r: &Reduced, wanted: &[bool], room: &(dyn Fn(u64) -> bool + Sync)) -> Result<Made, FilterError> {
         let want = |o: usize| wanted.get(o).copied().unwrap_or(false);
         let step = step_of(scan);
         let finest = scan.full.as_ref().unwrap_or(&scan.held);
@@ -283,16 +289,31 @@ impl FourDReduce {
             let part = Part { rect: [0, 0, info.w, info.h], step: (info.w / w.max(1)).max(1) };
             Data::Image(Image { data: r.patterns.concat().into(), w, h, frames: r.patterns.len(), part, info: Arc::new(info), values: self.pattern_values() })
         });
-        let rebuilt = want(2).then(|| match Self::rebuild(v) {
-            Some(n) => {
+        let mut t = std::time::Instant::now();
+        let picked = Self::rebuild(v).map(|(remove, t)| (remove, t.iter().map(|c| c - 1).filter(|&c| c < k).collect::<Vec<usize>>())).filter(|(_, t)| !t.is_empty());
+        let rebuilt = match (want(2), picked) {
+            (false, _) => None,
+            (true, None) => Some(Data::FourD(scan.clone())),
+            (true, Some((false, picked))) => {
                 // The pixels left out stay left out: they are 0 in every rebuilt pattern.
-                let held = Arc::new(r.rebuilt(n.min(k.max(1))));
+                let held = Arc::new(r.rebuilt_from(&picked));
                 let left_out = scan.marks.as_ref().and_then(|m| m.on(held.det, held.bin)).map(Arc::new);
-                Data::FourD(Scan { held, full: None, left_out, left_out_full: None, ..scan.clone() })
+                Some(Data::FourD(Scan { held, full: None, left_out, left_out_full: None, ..scan.clone() }))
             }
-            None => Data::FourD(scan.clone()),
-        });
-        vec![maps, patterns, rebuilt]
+            (true, Some((true, picked))) => {
+                // Taken from the patterns as held, written out as floats.
+                let h = &scan.held;
+                if !room(4 * (h.scan[0] * h.scan[1] * h.det[0] * h.det[1]) as u64) {
+                    return Err(FilterError::Msg("Not enough memory".into()));
+                }
+                let held = Arc::new(r.removed_from(h, &picked).ok_or_else(|| FilterError::Msg("The components do not fit the scan".into()))?);
+                Some(Data::FourD(Scan { held, full: None, left_out_full: None, ..scan.clone() }))
+            }
+        };
+        if want(2) && Self::rebuild(v).is_some() {
+            reduce::lap("rebuilt scan", &mut t);
+        }
+        Ok(vec![maps, patterns, rebuilt])
     }
 }
 
@@ -320,9 +341,12 @@ impl BoxDef for FourDReduce {
         vec![
             ParamDef { label: "Components", kind: Kind::Num { min: 1.0, max: Self::MOST as f64, log: false, int: true, unit: Unit::None }, default: Value::Num(8.0), show_if: None },
             ParamDef { label: "Region", kind: Kind::Choice(Self::REGIONS), default: Value::Choice(0), show_if: None },
-            ParamDef { label: "Rebuild from", kind: Kind::Flags(&["Rebuild from"]), default: Value::Choice(0), show_if: None },
-            ParamDef { label: "First components", kind: Kind::Num { min: 1.0, max: Self::MOST as f64, log: false, int: true, unit: Unit::None }, default: Value::Num(1.0), show_if: Some((Self::REBUILD, &[1])) },
+            ParamDef { label: "Rebuild from", kind: Kind::Flags(&["Rebuild from"]), default: Value::Choice(0), show_if: Some((Self::OLD_REBUILD, &[])) },
+            ParamDef { label: "First components", kind: Kind::Num { min: 1.0, max: Self::MOST as f64, log: false, int: true, unit: Unit::None }, default: Value::Num(1.0), show_if: Some((Self::OLD_REBUILD, &[])) },
             ParamDef { label: "Poisson", kind: Kind::Flags(&["Poisson"]), default: Value::Choice((self.method == Method::Nmf) as usize), show_if: None },
+            ParamDef { label: "Rebuild", kind: Kind::Flags(&["Rebuild"]), default: Value::Choice(0), show_if: Some((Self::REBUILD, &[])) },
+            ParamDef { label: "Keep or remove", kind: Kind::Choice(WAYS), default: Value::Choice(0), show_if: Some((Self::REBUILD, &[])) },
+            ParamDef { label: "Rebuild components", kind: Kind::Points, default: Value::Weights(Vec::new()), show_if: None },
         ]
     }
     fn shapes(&self, v: &Params, inputs: &[Vec<Feed>]) -> Vec<Shape> {
@@ -357,7 +381,7 @@ impl BoxDef for FourDReduce {
             }
         };
         report(&quick);
-        let made = self.made(job.v, scan, &quick, job.wanted);
+        let made = self.made(job.v, scan, &quick, job.wanted, job.room)?;
         if !two {
             return Ok(made);
         }
@@ -367,7 +391,7 @@ impl BoxDef for FourDReduce {
         let full = self.pass(job, scan, true, quick.maps.len(), &last)?;
         job.kept.put(last.bytes(), Last { cells: last.cells.clone() });
         report(&full);
-        let made = self.made(job.v, scan, &full, job.wanted);
+        let made = self.made(job.v, scan, &full, job.wanted, job.room)?;
         emit(made.clone(), Quality::Complete);
         Ok(made)
     }
@@ -378,8 +402,8 @@ impl BoxDef for FourDReduce {
         if self.poisson(v) {
             s += ", Poisson";
         }
-        if let Some(n) = Self::rebuild(v) {
-            s += &format!(", Rebuild from {n}");
+        if let Some(t) = Self::rebuild(v) {
+            s += &format!(", {}", rebuild_text(t.0, &t.1));
         }
         s
     }
@@ -394,7 +418,14 @@ impl BoxDef for FourDReduce {
     }
     /// The rebuilt scan is made from the components kept.
     fn readout_settings(&self, _: &Params) -> &'static [usize] {
-        &[Self::REBUILD, Self::REBUILD_FROM]
+        &[Self::REBUILD, Self::WAY, Self::TICKED]
+    }
+    fn rebuild_settings(&self) -> Option<(usize, usize, usize, usize)> {
+        Some((Self::REBUILD, Self::WAY, Self::TICKED, Self::OLD_REBUILD))
+    }
+    /// Rebuild from the first N, as stored before, is the first N ticked.
+    fn upgrade(&self, v: &mut Params) {
+        upgrade_rebuild(v, (Self::OLD_REBUILD, Self::OLD_FIRST), (Self::REBUILD, Self::TICKED));
     }
     fn components(&self) -> Option<(&'static str, &'static str)> {
         Some((Self::MAPS, Self::PATTERNS))
@@ -402,10 +433,67 @@ impl BoxDef for FourDReduce {
     fn bar(&self) -> bool {
         true
     }
-    /// A row with Rebuild from ticked leaves by the rebuilt scan.
+    /// A row that rebuilds leaves by the rebuilt scan.
     fn default_output(&self, v: &Params) -> usize {
         if Self::rebuild(v).is_some() { 2 } else { 0 }
     }
+}
+
+/// What Rebuild does with the components ticked: keeps only them, or takes them away.
+pub const WAYS: &[&str] = &["Keep", "Remove"];
+
+/// The components ticked in a list of them (from 1), in order.
+pub fn ticked_of(v: &Params, at: usize) -> Vec<usize> {
+    let mut t = v.get(at).map_or(Vec::new(), |x| x.numbers());
+    t.sort_unstable();
+    t.dedup();
+    t
+}
+
+/// Whether the ticked components are taken away, and those ticked, if the Rebuild tick at `on`
+/// is on and some are ticked.
+pub fn rebuild_of(v: &Params, on: usize, way: usize, ticked: usize) -> Option<(bool, Vec<usize>)> {
+    let t = ticked_of(v, ticked);
+    (v.get(on).is_some_and(|x| x.choice() & 1 == 1) && !t.is_empty()).then(|| (v.get(way).is_some_and(|x| x.choice() == 1), t))
+}
+
+/// A list of components as it is written: runs of three or more as "1–3", others one by one.
+pub fn list_text(t: &[usize]) -> String {
+    let mut parts = Vec::new();
+    let mut i = 0;
+    while i < t.len() {
+        let mut j = i;
+        while j + 1 < t.len() && t[j + 1] == t[j] + 1 {
+            j += 1;
+        }
+        if j >= i + 2 {
+            parts.push(format!("{}–{}", t[i], t[j]));
+        } else {
+            parts.extend(t[i..=j].iter().map(|c| c.to_string()));
+        }
+        i = j + 1;
+    }
+    parts.join(", ")
+}
+
+/// What a rebuild is, in words: "Rebuild from 1–3, 5" or "Remove 2".
+pub fn rebuild_text(remove: bool, t: &[usize]) -> String {
+    format!("{} {}", if remove { "Remove" } else { "Rebuild from" }, list_text(t))
+}
+
+/// Rebuild from the first N (`old`: the tick and N), as stored before: Rebuild on (`now`: the tick
+/// and the list) with 1 to N ticked, where Rebuild is off with nothing ticked. The old settings
+/// stay as they were stored.
+pub fn upgrade_rebuild(v: &mut Params, old: (usize, usize), now: (usize, usize)) {
+    if !v.get(old.0).is_some_and(|x| x.choice() & 1 == 1) || v.len() <= now.0.max(now.1) {
+        return;
+    }
+    if v[now.0].choice() & 1 == 1 || !ticked_of(v, now.1).is_empty() {
+        return;
+    }
+    let n = v.get(old.1).map_or(1.0, |x| x.num()).round().max(1.0) as usize;
+    v[now.0] = Value::Choice(1);
+    v[now.1] = Value::Weights((1..=n).map(|c| c as f64).collect());
 }
 
 #[cfg(test)]
@@ -419,12 +507,36 @@ mod tests {
     use crate::graph::{Absent, Asked, Boxes, Engine, FileId, FileSpec, Graph, InRef, Node, OnDisk, OutRef, Picture, Request, Slot, What, Wired};
     use crate::filters::{NoChannels, Stop};
 
+    /// The settings, rebuilt from the first `rebuild` if given.
     fn settings(k: usize, region: usize, rebuild: Option<usize>) -> Params {
-        vec![Value::Num(k as f64), Value::Choice(region), Value::Choice(rebuild.is_some() as usize), Value::Num(rebuild.unwrap_or(1) as f64)]
+        let v = vec![Value::Num(k as f64), Value::Choice(region)];
+        match rebuild {
+            Some(n) => ticks(v, &(1..=n).collect::<Vec<_>>(), false),
+            None => v,
+        }
     }
 
-    fn with_poisson(mut v: Params, on: bool) -> Params {
-        v.push(Value::Choice(on as usize));
+    /// `v` with the settings after it at PCA's defaults, up to `n` of them.
+    fn padded(mut v: Params, n: usize) -> Params {
+        let d = FourDReduce::pca().params(&[]);
+        while v.len() < n {
+            v.push(d[v.len()].default.clone());
+        }
+        v
+    }
+
+    /// `v` rebuilt from the components `t` (from 1), kept or taken away.
+    fn ticks(v: Params, t: &[usize], remove: bool) -> Params {
+        let mut v = padded(v, FourDReduce::TICKED + 1);
+        v[FourDReduce::REBUILD] = Value::Choice(1);
+        v[FourDReduce::WAY] = Value::Choice(remove as usize);
+        v[FourDReduce::TICKED] = Value::Weights(t.iter().map(|c| *c as f64).collect());
+        v
+    }
+
+    fn with_poisson(v: Params, on: bool) -> Params {
+        let mut v = padded(v, FourDReduce::POISSON + 1);
+        v[FourDReduce::POISSON] = Value::Choice(on as usize);
         v
     }
 
@@ -764,10 +876,15 @@ mod tests {
         let names = p.outputs(&Vec::new(), &[]).into_iter().map(|o| (o.name, o.kind)).collect::<Vec<_>>();
         assert_eq!(names, [("Maps".to_string(), DataKind::Image), ("Patterns".to_string(), DataKind::Image), ("Rebuilt".to_string(), DataKind::FourD)]);
         let labels = p.params(&[]).iter().map(|d| d.label).collect::<Vec<_>>();
-        assert_eq!(labels, ["Components", "Region", "Rebuild from", "First components", "Poisson"]);
+        assert_eq!(labels, ["Components", "Region", "Rebuild from", "First components", "Poisson", "Rebuild", "Keep or remove", "Rebuild components"]);
         assert_eq!((p.components(), n.components(), p.bar()), (Some(("maps", "patterns")), Some(("maps", "patterns")), true));
         assert_eq!(p.summary(&settings(8, 1, None), &[]), "8 components, Inside disc");
-        assert_eq!(n.summary(&settings(1, 0, Some(1)), &[]), "1 component, Whole pattern, Poisson, Rebuild from 1");
+        assert_eq!(n.summary(&with_poisson(settings(1, 0, Some(1)), true), &[]), "1 component, Whole pattern, Poisson, Rebuild from 1");
+        assert_eq!(p.summary(&ticks(settings(8, 0, None), &[5, 1, 2, 3, 7, 8], false), &[]), "8 components, Whole pattern, Rebuild from 1–3, 5, 7, 8");
+        assert_eq!(p.summary(&ticks(settings(8, 0, None), &[2], true), &[]), "8 components, Whole pattern, Remove 2");
+        // Rebuild on with nothing ticked is no rebuild.
+        assert_eq!((p.summary(&ticks(settings(8, 0, None), &[], false), &[]), p.default_output(&ticks(settings(8, 0, None), &[], false))), ("8 components, Whole pattern".to_string(), 0));
+        assert_eq!(p.rebuild_settings(), Some((FourDReduce::REBUILD, FourDReduce::WAY, FourDReduce::TICKED, FourDReduce::OLD_REBUILD)));
         assert_eq!(n.summary(&with_poisson(settings(1, 0, None), false), &[]), "1 component, Whole pattern");
         assert_eq!(p.summary(&with_poisson(settings(2, 0, None), true), &[]), "2 components, Whole pattern, Poisson");
         // NMF is Poisson-scaled and PCA not, unless the setting says otherwise; a saved box
@@ -780,6 +897,67 @@ mod tests {
         let (Shape::Image { info: a, frames: fa, .. }, Shape::Image { info: b, frames: fb, .. }, Shape::FourD { .. }) = (&shapes[0], &shapes[1], &shapes[2]) else { panic!("wrong shapes") };
         assert_eq!(((a.w, a.h, a.scale), fa, (b.w, b.h, b.scale), fb), ((8, 8, Some(0.5)), &5, (16, 16, Some(0.2)), &5));
         assert!(matches!(p.shapes(&settings(5, 0, None), &[])[0], Shape::Unknown(DataKind::Image)));
+    }
+
+    #[test]
+    fn a_rebuild_from_a_set_is_the_sum_of_its_maps_times_patterns_and_remove_is_the_rest() {
+        let path = tiny_file("pcaset");
+        let scan = read_scan(&path);
+        for def in [FourDReduce::pca(), FourDReduce::nmf()] {
+            let kept = Slot::default();
+            let v = with_poisson(ticks(settings(4, 0, None), &[1, 3], false), def.method == Method::Nmf);
+            let (made, _) = run_on(&def, &scan, &v, Pass::Full, &kept, &|_| true);
+            let Some(Data::FourD(keep)) = &made.unwrap()[2] else { panic!("not a scan") };
+            let r = found(&kept);
+            let none = vec![0f32; r.det[0] * r.det[1]];
+            let mean = if def.method == Method::Pca { r.mean.clone().unwrap() } else { none.clone() };
+            // Rebuilt: the mean (PCA) and components 1 and 3, each map times its pattern.
+            for (y, x) in [(0, 0), (2, 3), (7, 5)] {
+                let i = y * scan.held.scan[1] + x;
+                let want: Vec<f32> = (0..mean.len()).map(|p| mean[p] + r.maps[0][i] * r.patterns[0][p] + r.maps[2][i] * r.patterns[2][p]).collect();
+                close(&keep.held.pattern(y, x), &want);
+            }
+            // Remove: the data less what Keep gives without the mean, on every pattern pixel.
+            let v = with_poisson(ticks(settings(4, 0, None), &[1, 3], true), def.method == Method::Nmf);
+            let (made, _) = run_on(&def, &scan, &v, Pass::Full, &kept, &|_| true);
+            let Some(Data::FourD(rest)) = &made.unwrap()[2] else { panic!("not a scan") };
+            assert!(!rest.held.is_rebuilt() && rest.held.det == scan.held.det);
+            for (y, x) in [(0, 0), (2, 3), (7, 5)] {
+                let (data, kept_part) = (scan.held.pattern(y, x), keep.held.pattern(y, x));
+                let want: Vec<f32> = (0..data.len()).map(|p| data[p] - (kept_part[p] - mean[p])).collect();
+                close(&rest.held.pattern(y, x), &want);
+            }
+            // Remove that does not fit in memory says so.
+            let (made, _) = run_on(&def, &scan, &v, Pass::Full, &kept, &|_| false);
+            assert!(matches!(made, Err(FilterError::Msg(m)) if m == "Not enough memory"));
+        }
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn an_old_rebuild_from_the_first_n_loads_as_those_ticked() {
+        let def: Arc<dyn BoxDef> = Arc::new(FourDReduce::pca());
+        let mut v = padded(vec![Value::Num(8.0), Value::Choice(0), Value::Choice(1), Value::Num(3.0)], FourDReduce::TICKED + 1);
+        def.upgrade(&mut v);
+        assert_eq!((v[FourDReduce::REBUILD].choice(), v[FourDReduce::WAY].choice(), v[FourDReduce::TICKED].numbers()), (1, 0, vec![1, 2, 3]));
+        // Read once: ticks written since are kept.
+        v[FourDReduce::TICKED] = Value::Weights(vec![2.0]);
+        def.upgrade(&mut v);
+        assert_eq!(v[FourDReduce::TICKED].numbers(), [2]);
+        // Through a saved recipe: the old names read into the ticks.
+        let mut g = Graph::default();
+        let mut old = padded(vec![Value::Num(8.0), Value::Choice(0), Value::Choice(1), Value::Num(2.0)], FourDReduce::TICKED + 1);
+        old[FourDReduce::REBUILD] = Value::Choice(0);
+        g.add(Node::new(What::Box(def.clone()), old));
+        let json = crate::graph::Recipe::new(g).to_json(&crate::graph::Hooks::plain());
+        let back = crate::graph::Recipe::from_json(&json, &Boxes::builtin(), &crate::graph::Hooks::plain()).unwrap();
+        let v = &back.graph().nodes()[0].v;
+        assert_eq!((v[FourDReduce::REBUILD].choice(), v[FourDReduce::TICKED].numbers()), (1, vec![1, 2]));
+        // Nothing to read when the old tick was off.
+        let mut v = padded(vec![Value::Num(8.0)], FourDReduce::TICKED + 1);
+        def.upgrade(&mut v);
+        assert_eq!((v[FourDReduce::REBUILD].choice(), v[FourDReduce::TICKED].numbers()), (0, Vec::<usize>::new()));
+        assert_eq!(list_text(&[1, 2, 4, 5, 6, 9]), "1, 2, 4–6, 9");
     }
 
     /// A graph of the tiny file's scan into a PCA box, and the engine that runs it.

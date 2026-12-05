@@ -42,6 +42,9 @@ pub(super) enum Backing {
     /// above 0), `first` the first channel kept (those before it read as zero). Read as 32-bit
     /// floats.
     Background { inner: Arc<EelsSignal>, a: Arc<Vec<f32>>, r: Arc<Vec<f32>>, first: usize },
+    /// Another cube less components: each spectrum (`ne` values) times its map (one value per scan
+    /// position) taken off. Read as 32-bit floats.
+    Less { inner: Arc<EelsSignal>, spectra: Arc<Vec<Vec<f32>>>, maps: Arc<Vec<Vec<f32>>> },
 }
 
 impl Store {
@@ -137,6 +140,23 @@ impl Store {
                     }
                 }
             }
+            Backing::Less { inner, spectra, maps } => {
+                let isb = inner.store.spectrum_bytes();
+                let mut raw = vec![0u8; w * isb];
+                inner.store.read(y, x, w, &mut raw)?;
+                let mut s = vec![0.0f32; self.ne];
+                for (k, (o, r)) in out.chunks_exact_mut(sb).zip(raw.chunks_exact(isb)).enumerate() {
+                    super::access::to_f32(inner.px, r, &mut s);
+                    let i = y * self.nx + x + k;
+                    for (sp, m) in spectra.iter().zip(maps.iter()) {
+                        let a = m[i];
+                        s.iter_mut().zip(sp).for_each(|(v, &p)| *v -= a * p);
+                    }
+                    for (b, v) in o.chunks_exact_mut(4).zip(&s) {
+                        b.copy_from_slice(&v.to_le_bytes());
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -150,6 +170,7 @@ impl Store {
             Backing::Rank { spectra, maps } => spectra.iter().chain(maps).map(|v| v.len() * 4).sum(),
             Backing::Shifted { by, .. } => by.len() * 4,
             Backing::Background { a, r, .. } => (a.len() + r.len()) * 4,
+            Backing::Less { spectra, maps, .. } => spectra.iter().chain(maps.iter()).map(|v| v.len() * 4).sum(),
         }
     }
 }

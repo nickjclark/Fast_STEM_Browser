@@ -214,6 +214,20 @@ pub trait BoxDef: Send + Sync {
     fn components(&self) -> Option<(&'static str, &'static str)> {
         None
     }
+    /// For a box that finds components: the places of its Rebuild tick, its choice of Keep or
+    /// Remove, the list of components ticked for the rebuild, and the tick an earlier version
+    /// stored (cleared when the window writes the others, so it is read only once). The window
+    /// draws the ticks on the strip and the Rebuild button.
+    fn rebuild_settings(&self) -> Option<(usize, usize, usize, usize)> {
+        None
+    }
+    /// Settings stored by an earlier version, made into what they mean now. A filter's are the
+    /// filter's own ([`Filter::upgrade`]).
+    fn upgrade(&self, v: &mut Params) {
+        if let Some(f) = self.as_filter() {
+            f.upgrade(v);
+        }
+    }
     /// A setting that counts presses of a button, and what the button says (SSB's Guess).
     fn button(&self) -> Option<(usize, &'static str)> {
         None

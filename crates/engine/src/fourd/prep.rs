@@ -223,6 +223,38 @@ impl Held {
         out
     }
 
+    /// This data less each of `patterns` (on these patterns) times its scan map in `maps`,
+    /// written out as floats.
+    pub fn less(&self, patterns: &[Vec<f32>], maps: &[Vec<f32>]) -> Held {
+        let n = self.n();
+        let per = self.det[0] * self.det[1];
+        let mut out = vec![0f32; per * n];
+        if let HeldData::Full(_) = &self.data {
+            // Full-size frames are read a frame at a time, a block of them at once.
+            let w = self.scan[1].max(1);
+            for start in (0..n).step_by(256) {
+                let end = (start + 256).min(n);
+                let frames: Vec<Vec<f32>> = (start..end).into_par_iter().map(|i| self.pattern(i / w, i % w)).collect();
+                for (k, f) in frames.iter().enumerate() {
+                    for (p, v) in f.iter().enumerate().take(per) {
+                        out[p * n + start + k] = *v;
+                    }
+                }
+            }
+        } else {
+            out.par_chunks_mut(n.max(1)).enumerate().for_each(|(p, run)| self.add_run(p, run));
+        }
+        out.par_chunks_mut(n.max(1)).enumerate().for_each(|(p, run)| {
+            for (pat, map) in patterns.iter().zip(maps) {
+                let a = pat[p];
+                if a != 0.0 {
+                    run.iter_mut().zip(map).for_each(|(o, m)| *o -= a * m);
+                }
+            }
+        });
+        Held::made(self.scan, self.det, self.bin, HeldData::F32(out))
+    }
+
     /// Held data from its parts, the mean pattern worked out.
     pub(super) fn made(scan: [usize; 2], det: [usize; 2], bin: usize, data: HeldData) -> Held {
         let n = scan[0] * scan[1];

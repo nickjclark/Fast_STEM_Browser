@@ -407,6 +407,10 @@ fn keep_pca(a: &App, st: &mut Store, k: usize) {
     if let Some(image) = scan.held.images_while(&[&own.pixels], &Stop::never()).ok().and_then(|mut i| i.pop()) {
         st.insert("masked_sum", image);
     }
+    // The scan less the first two, through the scan's own pixels as a detector after it reads it.
+    if let Some(image) = r.removed_from(&scan.held, &[0, 1]).and_then(|rm| rm.images_while(&[&own.pixels], &Stop::never()).ok()).and_then(|mut i| i.pop()) {
+        st.insert("removed", image);
+    }
     let rebuilt = r.rebuilt(2);
     let all = fsb_engine::fourd::Detector { pixels: (0..(rebuilt.det[0] * rebuilt.det[1]) as u32).map(|p| (p, 1.0)).collect() };
     if let Some(image) = rebuilt.images_while(&[&all.pixels], &Stop::never()).ok().and_then(|mut i| i.pop()) {
@@ -482,22 +486,46 @@ fn box_steps() -> Vec<Act> {
             let picture = matches!((picture(a), st.get("map2")), (Some(p), Some(w)) if near(&p, w));
             pattern && picture && c.frame == 2 && a.fourd_component_shown() == Some(2)
         }),
-        // Rebuild from two: the line leaves by the rebuilt scan, and a detector put after it reads that.
-        Do(|a, _, _| {
-            if let Some(pca) = box_of(a, "fourd_pca") {
-                change(a, pca, FourDReduce::REBUILD, Value::Choice(1));
-                change(a, pca, FourDReduce::REBUILD_FROM, Value::Num(2.0));
-            }
+        // The first two ticked by a drag across their ticks, then Rebuild: the line leaves by the
+        // rebuilt scan with no new Run, and a detector put after it reads that.
+        Check("nothing is ticked, so Rebuild cannot be pressed", |a, _| {
+            let (Some(file), Some(pca)) = (a.layers.file_on_screen().map(|f| f.0), box_of(a, "fourd_pca")) else { return false };
+            a.layers.box_params(file, pca).is_some_and(|v| v[FourDReduce::TICKED].numbers().is_empty()) && places::get(&format!("box_rebuild:{}", pca.0)).is_some()
+        }),
+        Do(|_, _, ev| {
+            ev.extend(drag_events(pos("4d_strip_tick:0"), pos("4d_strip_tick:1"), 6));
         }),
         Wait(10),
         Settled,
+        Check("a drag across the first two ticks ticks both", |a, _| {
+            let (Some(file), Some(pca)) = (a.layers.file_on_screen().map(|f| f.0), box_of(a, "fourd_pca")) else { return false };
+            a.layers.box_params(file, pca).is_some_and(|v| v[FourDReduce::TICKED].numbers() == [1, 2] && v[FourDReduce::REBUILD].choice() == 0)
+        }),
+        // A click on the third's tick ticks it, and a second click unticks it.
+        Do(|_, _, ev| {
+            ev.extend(click_events_stay(pos("4d_strip_tick:2")));
+        }),
+        Wait(8),
+        Check("a click on a tick ticks it", |a, _| {
+            let (Some(file), Some(pca)) = (a.layers.file_on_screen().map(|f| f.0), box_of(a, "fourd_pca")) else { return false };
+            a.layers.box_params(file, pca).is_some_and(|v| v[FourDReduce::TICKED].numbers() == [1, 2, 3])
+        }),
+        Do(|_, _, ev| {
+            ev.extend(click_events_stay(pos("4d_strip_tick:2")));
+        }),
+        Wait(8),
         Do(|a, _, ev| {
-            ev.extend(click_events_stay(run_button(a)));
+            let id = a.layers.bar_id().map_or(0, |b| b.0);
+            ev.extend(click_events_stay(pos(&format!("box_rebuild:{id}"))));
         }),
         Wait(20),
         Settled,
         Wait(40),
         Settled,
+        Check("Rebuild turns the rebuild on, from components 1 and 2", |a, _| {
+            let (Some(file), Some(pca)) = (a.layers.file_on_screen().map(|f| f.0), box_of(a, "fourd_pca")) else { return false };
+            a.layers.box_params(file, pca).is_some_and(|v| v[FourDReduce::TICKED].numbers() == [1, 2] && v[FourDReduce::REBUILD].choice() == 1 && v[FourDReduce::WAY].choice() == 0)
+        }),
         // The rebuilt scan wired to a new detector, as a wire let go on empty canvas does.
         Do(|a, _, _| {
             if let Some(pca) = box_of(a, "fourd_pca") {
@@ -512,6 +540,27 @@ fn box_steps() -> Vec<Act> {
             let (Some(p), Some(want), Some(sum)) = (picture(a), st.get("rebuilt"), st.get("sum")) else { return false };
             near(&p, want) && !near(&p, sum)
         }),
+        // Remove: the scan less the two, everything else kept.
+        Do(|a, _, _| {
+            if let Some(pca) = box_of(a, "fourd_pca") {
+                change(a, pca, FourDReduce::WAY, Value::Choice(1));
+            }
+        }),
+        Wait(20),
+        Settled,
+        Wait(40),
+        Settled,
+        Check("with Remove, the detector shows the scan less components 1 and 2", |a, st| {
+            let (Some(p), Some(want), Some(rebuilt)) = (picture(a), st.get("removed"), st.get("rebuilt")) else { return false };
+            near(&p, want) && !near(&p, rebuilt)
+        }),
+        Do(|a, _, _| {
+            if let Some(pca) = box_of(a, "fourd_pca") {
+                change(a, pca, FourDReduce::WAY, Value::Choice(0));
+            }
+        }),
+        Wait(20),
+        Settled,
         // Centre of mass, from the first detector: another branch off the scan.
         Do(|a, _, _| {
             if let Some(d) = box_of(a, "virtual_detector") {

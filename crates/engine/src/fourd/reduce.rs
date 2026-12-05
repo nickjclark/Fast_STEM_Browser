@@ -76,13 +76,13 @@ pub fn card() -> Option<Arc<fsb_gpu::Gpu>> {
 }
 
 /// Timing switch: `STEM_REDUCE_TIMES` set prints how long each step took.
-fn times() -> bool {
+pub(crate) fn times() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("STEM_REDUCE_TIMES").is_some())
 }
 
 /// With [`times`] on, prints `what` and the time since `t`, and starts `t` again.
-fn lap(what: &str, t: &mut std::time::Instant) {
+pub(crate) fn lap(what: &str, t: &mut std::time::Instant) {
     if times() {
         eprintln!("  {what}: {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
     }
@@ -127,9 +127,33 @@ pub struct Reduced {
 impl Reduced {
     /// The data rebuilt from the first `k` components, as held data.
     pub fn rebuilt(&self, k: usize) -> Held {
-        let k = k.min(self.patterns.len());
+        self.rebuilt_from(&(0..k.min(self.patterns.len())).collect::<Vec<_>>())
+    }
+
+    /// The data rebuilt from the components `picked` (from 0), with PCA's mean pattern.
+    pub fn rebuilt_from(&self, picked: &[usize]) -> Held {
+        let picked: Vec<usize> = picked.iter().copied().filter(|&c| c < self.patterns.len()).collect();
         let mean = self.mean.clone().unwrap_or_else(|| vec![0.0; self.det[0] * self.det[1]]);
-        Held::rank(self.scan, self.det, self.bin, mean, self.patterns[..k].to_vec(), self.maps[..k].to_vec())
+        Held::rank(self.scan, self.det, self.bin, mean, picked.iter().map(|&c| self.patterns[c].clone()).collect(), picked.iter().map(|&c| self.maps[c].clone()).collect())
+    }
+
+    /// `held` (the data these components were found in, binned the same or more) less the
+    /// components `picked` (from 0): everything else stays, PCA's mean pattern included. None if
+    /// the patterns do not bin down to `held`'s.
+    pub fn removed_from(&self, held: &Held, picked: &[usize]) -> Option<Held> {
+        if held.scan != self.scan || held.bin % self.bin.max(1) != 0 {
+            return None;
+        }
+        let f = held.bin / self.bin.max(1);
+        if self.det[0] / f != held.det[0] || self.det[1] / f != held.det[1] {
+            return None;
+        }
+        let (h, w, dw) = (held.det[0], held.det[1], self.det[1]);
+        let binned = |pat: &Vec<f32>| -> Vec<f32> { (0..h * w).map(|p| (0..f * f).map(|k| pat[((p / w) * f + k / f) * dw + (p % w) * f + k % f]).sum()).collect() };
+        let picked: Vec<usize> = picked.iter().copied().filter(|&c| c < self.patterns.len()).collect();
+        let patterns: Vec<Vec<f32>> = picked.iter().map(|&c| binned(&self.patterns[c])).collect();
+        let maps: Vec<Vec<f32>> = picked.iter().map(|&c| self.maps[c].clone()).collect();
+        Some(held.less(&patterns, &maps))
     }
 }
 

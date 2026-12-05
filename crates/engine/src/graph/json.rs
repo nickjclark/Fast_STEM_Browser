@@ -253,9 +253,7 @@ impl Recipe {
                     def = Arc::new(FilterBox(f));
                 }
                 let mut params = settings_from(&b["settings"], &def.params(&[]), def.name(), def.old_settings())?;
-                if let Some(f) = def.as_filter() {
-                    f.upgrade(&mut params);
-                }
+                def.upgrade(&mut params);
                 v = params;
                 what = What::Box(def);
             }

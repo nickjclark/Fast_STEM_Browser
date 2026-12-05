@@ -228,6 +228,28 @@ impl EelsSignal {
         }
     }
 
+    /// This cube less components: each of `spectra` (one value per channel of this cube) times its
+    /// map in `maps` (one value per scan position) taken off. Read through the original, as 32-bit
+    /// floats. Nothing is read until the cube is.
+    pub fn less(self: &std::sync::Arc<Self>, spectra: Vec<Vec<f32>>, maps: Vec<Vec<f32>>, what: &str) -> EelsSignal {
+        EelsSignal {
+            id: self.id.clone(),
+            title: format!("{} {what}", self.title),
+            kind: self.kind,
+            nx: self.nx,
+            ny: self.ny,
+            ne: self.ne,
+            px: Px::F32,
+            energy: self.energy.clone(),
+            spatial: self.spatial.clone(),
+            acquisition: self.acquisition.clone(),
+            missing_rows: self.missing_rows,
+            notes: self.notes.clone(),
+            metadata: self.metadata.clone(),
+            store: super::store::Store { px: Px::F32, nx: self.nx, ne: self.ne, data: Backing::Less { inner: self.clone(), spectra: std::sync::Arc::new(spectra), maps: std::sync::Arc::new(maps) } },
+        }
+    }
+
     /// Memory this cube's numbers take in the program: none when they are read from the file.
     pub fn memory_bytes(&self) -> usize {
         self.store.memory_bytes()
