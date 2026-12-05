@@ -5,7 +5,7 @@
 //! Folders are searched (with subfolders) for square images. Online-only files are never opened.
 
 // The list of layers on one image, asked of the engine: shared with the engine's tests.
-#[path = "../../../engine/tests/list_engine/mod.rs"]
+#[path = "../../../engine/tests/common/list_engine.rs"]
 mod list_engine;
 
 use std::path::PathBuf;
