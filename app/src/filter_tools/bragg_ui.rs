@@ -747,7 +747,6 @@ impl LayerPanel {
             for t in Tool::ALL {
                 let on = self.extras.bragg.tool == t;
                 let r = ui.selectable_label(on, small(t.name().into()));
-                self.note_rect(format_args!("bragg_{}", t.name().trim_start_matches("+ ").to_lowercase()), r.rect);
                 if r.clicked() {
                     self.extras.bragg.tool = t;
                     self.extras.bragg.first = None;

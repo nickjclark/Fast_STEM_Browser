@@ -27,7 +27,6 @@ fn label(d: &Arc<dyn BoxDef>) -> String {
 fn contents(ui: &mut egui::Ui, search: &mut String, fresh: &mut bool, entries: &[Entry], file: &mut bool) -> Option<Arc<dyn BoxDef>> {
     ui.set_min_width(190.0);
     let line = ui.add(egui::TextEdit::singleline(search).hint_text("Search").desired_width(180.0));
-    crate::dev::note_rect("add_search", line.rect);
     if std::mem::take(fresh) {
         line.request_focus();
     }
@@ -35,7 +34,6 @@ fn contents(ui: &mut egui::Ui, search: &mut String, fresh: &mut bool, entries: &
     let mut chosen = None;
     if q.is_empty() || "add file".contains(&q) {
         let item = ui.button("Add file");
-        crate::dev::note_rect("add_menu_file", item.rect);
         if item.clicked() {
             *file = true;
             ui.close();
@@ -49,17 +47,15 @@ fn contents(ui: &mut egui::Ui, search: &mut String, fresh: &mut bool, entries: &
             }
         }
         for group in groups {
-            let heading = ui.menu_button(group, |ui| {
+            ui.menu_button(group, |ui| {
                 for (d, on) in entries.iter().filter(|e| e.0.group() == group) {
                     let item = ui.add_enabled(*on, egui::Button::new(label(d)));
-                    crate::dev::note_rect(format_args!("add_menu_{}", d.id()), item.rect);
                     if item.clicked() {
                         chosen = Some(d.clone());
                         ui.close();
                     }
                 }
             });
-            crate::dev::note_rect(format_args!("add_group_{group}"), heading.response.rect);
         }
     } else {
         let by_name = |d: &Arc<dyn BoxDef>| d.name().to_lowercase().contains(&q);
@@ -70,7 +66,6 @@ fn contents(ui: &mut egui::Ui, search: &mut String, fresh: &mut bool, entries: &
         }
         for (i, (d, _)) in hits.iter().enumerate() {
             let item = ui.add(egui::Button::new(label(d)).selected(i == 0).shortcut_text(d.group()));
-            crate::dev::note_rect(format_args!("add_hit_{}", d.id()), item.rect);
             if item.clicked() {
                 chosen = Some(d.clone());
                 ui.close();

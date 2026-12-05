@@ -9,7 +9,6 @@ use fsb_engine::filters::fft_view::{FftImage, POLAR_ANGLES, POLAR_RADII, Polar, 
 use fsb_engine::{Look, Mode, nice_scalebar};
 use eframe::egui::{Color32, Pos2, Rect, vec2};
 use fsb_save::IfExists;
-use fsb_save::font::GLYPH_H;
 use fsb_save::render::{RgbaImage, round_length};
 
 use crate::picture::compare::{Part, Which};
@@ -19,6 +18,10 @@ use crate::tools::measure_ui::{MeasureShot, shot_marks};
 use crate::tools::overlays::scene::{Corner, Mark, Pen, Place, Radius};
 use crate::tools::overlays::shapes::outline_colour;
 use crate::picture::polar_view::{PolarView, nice_ticks, tick_text};
+
+/// The height of a line of text in a picture of a pane, in pixels at size 1: text sizes come in
+/// steps of it.
+const GLYPH_H: usize = 8;
 
 /// Longer side of a picture of the FFT alone, as in the Python app.
 const LONG_SIDE: usize = 1400;

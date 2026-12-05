@@ -80,14 +80,13 @@ impl LayerPanel {
         let shapes = if line.iter().any(|b| b.def.as_filter().is_none()) { self.source.clone().and_then(|s| self.asking(&s)).map(|a| a.shapes()) } else { None };
         let mut rows: Vec<Rect> = Vec::with_capacity(ids.len());
         let (mut toggled, mut deleted, mut chosen, mut folded) = (None, None, None, None);
-        for (d, b) in line.iter().rev().enumerate() {
+        for b in line.iter().rev() {
             let id = &b.id;
             // A filter's row has more than any other box's: its Run, and what it says of itself.
             let l = self.row(k, *id);
             let (on, slow) = (b.on, l.as_ref().is_some_and(|l| l.filter.slow()));
             let (rect, row) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), Sense::click_and_drag());
             rows.push(rect);
-            self.note_rect(format_args!("row{d}"), rect);
             let selected = selection.contains(id);
             let painter = ui.painter();
             if self.pick.drag_row == Some(*id) {
@@ -109,7 +108,6 @@ impl LayerPanel {
             if eye_r.clicked() {
                 toggled = Some((*id, !on));
             }
-            self.note_rect(format_args!("eye{d}"), eye);
             // Open or close its settings, without selecting it.
             let open = self.book.is_open(k.0, *id);
             let fold = Rect::from_center_size(Pos2::new(rect.left() + 47.0, rect.center().y), egui::vec2(14.0, 22.0));
@@ -118,7 +116,6 @@ impl LayerPanel {
             if fold_r.clicked() {
                 folded = Some(*id);
             }
-            self.note_rect(format_args!("fold{d}"), fold);
             // Delete.
             let del = Rect::from_center_size(Pos2::new(rect.right() - 12.0, rect.center().y), egui::vec2(20.0, 20.0));
             let del_r = ui.interact(del, ui.scope_id().with(("del", *id)), Sense::click()).on_hover_text("Delete");
@@ -129,7 +126,6 @@ impl LayerPanel {
             if del_r.clicked() {
                 deleted = Some(*id);
             }
-            self.note_rect(format_args!("del{d}"), del);
             // A slow layer's Run or Stop, and its progress.
             let mut right = del.left() - 3.0;
             if slow {
@@ -281,7 +277,6 @@ impl LayerPanel {
         // A line that starts at the file's scan or a spectrum image is named by it.
         let output = self.start_output_name(k);
         let (rect, row) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), Sense::click());
-        self.note_rect("original", rect);
         let selected = self.pick.original_selected();
         let painter = ui.painter();
         if selected {
@@ -314,7 +309,6 @@ impl LayerPanel {
             let fold = Rect::from_center_size(Pos2::new(rect.left() + 47.0, rect.center().y), egui::vec2(14.0, 22.0));
             let fold_r = ui.interact(fold, ui.scope_id().with(("fold", *id)), Sense::click());
             triangle(ui.painter(), fold.center(), if open { Dir::Down } else { Dir::Right }, 3.5, if fold_r.hovered() { p.text } else { p.text2 });
-            self.note_rect("fold_original", fold);
             if fold_r.clicked() {
                 folded = Some((*id, open));
             }
@@ -375,7 +369,6 @@ impl LayerPanel {
             if let Some(label) = label {
                 let on = self.pick.edit == Some(id);
                 let b = ui.selectable_label(on, label);
-                self.note_rect(format_args!("edit{id}"), ui.ctx().layer_transform_to_global(ui.layer_id()).map_or(b.rect, |t| t * b.rect));
                 if b.clicked() {
                     self.set_edit(if on { None } else { Some(id) });
                 }
@@ -410,7 +403,6 @@ impl LayerPanel {
             if let Some(label) = label {
                 let on = self.pick.edit == Some(id);
                 let b = ui.selectable_label(on, label);
-                self.note_rect(format_args!("edit{id}"), ui.ctx().layer_transform_to_global(ui.layer_id()).map_or(b.rect, |t| t * b.rect));
                 if b.clicked() {
                     self.set_edit(if on { None } else { Some(id) });
                 }

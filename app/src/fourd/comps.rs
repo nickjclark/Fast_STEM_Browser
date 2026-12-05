@@ -13,11 +13,6 @@ use crate::picture::panel::Picture;
 use crate::tools::overlays::shapes::outline_colour;
 
 impl FourDUi {
-    /// The pattern of a component is on the pattern pane, for the checks.
-    #[cfg(feature = "dev")]
-    pub(super) fn component_shown(&self) -> Option<usize> {
-        self.comp_pat.as_ref().map(|(k, _)| k.1)
-    }
 
     /// The strip of components is drawn: the box that is the 4D view's tool has sent some.
     pub(super) fn comps_shown(env: &Around) -> bool {
@@ -62,13 +57,9 @@ impl FourDUi {
                 .collect();
             self.comp_tex = Some((c.seq, tex));
         }
-        env.layers.note_rect("4d_strip_items", rest);
         let tex = self.comp_tex.as_ref().map_or(&[][..], |(_, t)| t.as_slice());
         let ticks = env.layers.strip_ticks(c.tool, tex.len());
         let out = crate::components::strip(ui, rest, &p, "4d components", tex, &report.scree, Some(c.frame), ticks.as_ref().map(|t| t.3.as_slice()));
-        for (k, r) in out.ticks.iter().enumerate() {
-            env.layers.note_rect(format_args!("4d_strip_tick:{k}"), *r);
-        }
         if let Some(k) = out.clicked {
             self.tell(Event::SetComp(c.tool, k));
         }

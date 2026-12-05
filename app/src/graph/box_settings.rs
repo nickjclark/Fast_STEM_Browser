@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use eframe::egui::{self, Rect, RichText};
+use eframe::egui::{self, RichText};
 use fsb_engine::graph::{BoxDef, BoxId, Feed, InRef, OutRef, What};
 use fsb_engine::filters::{ImageInfo, Kind, ParamDef, Params};
 
@@ -95,8 +95,6 @@ impl LayerPanel {
     /// [`LayerPanel::box_controls`]; with `bar` each setting has a cell of its own, wrapping.
     #[allow(clippy::too_many_arguments)]
     fn box_controls_in(&mut self, ui: &mut egui::Ui, p: &Pal, file: u64, id: u64, def: &Arc<dyn BoxDef>, feeds: &[Vec<Feed>], vals: &mut Params, bar: bool) -> Touched {
-        let to_global = ui.ctx().layer_transform_to_global(ui.layer_id());
-        let place = |r: Rect| to_global.map_or(r, |t| t * r);
         let info = feeds.iter().flatten().find_map(|f| if let fsb_engine::graph::Shape::Image { info, .. } = &f.shape { Some(info.clone()) } else { None }).unwrap_or_else(ImageInfo::default);
         let mut own = Touched::default();
         let defs = def.params(feeds);
@@ -110,19 +108,16 @@ impl LayerPanel {
                     continue;
                 }
                 let found = this.found_by_run(id, pi);
-                let top = ui.cursor().min;
                 own |= in_cell(ui, bar, |ui| {
-                    let note = |r: Rect| this.note_rect(format_args!("box_slider:{id}:{pi}"), place(r));
                     match &d.kind {
-                        Kind::Num { .. } => num_control(ui, p, d, &mut vals[pi], &info, &mut |_, r| note(r.rect)),
-                        Kind::Auto { .. } => auto_control(ui, p, d, &mut vals[pi], &info, found, true, &|_| None, &mut |_, r| note(r.rect)),
+                        Kind::Num { .. } => num_control(ui, p, d, &mut vals[pi], &info, &mut |_, _| {}),
+                        Kind::Auto { .. } => auto_control(ui, p, d, &mut vals[pi], &info, found, true, &|_| None, &mut |_, _| {}),
                         Kind::Choice(_) => choice_control(ui, p, d, &mut vals[pi]),
                         Kind::Flags(_) => flags_control(ui, p, d, &mut vals[pi]),
                         Kind::Typed { .. } => typed_control(ui, p, d, &mut vals[pi]),
                         _ => Touched::default(),
                     }
                 });
-                this.note_rect(format_args!("box_setting:{id}:{pi}"), place(Rect::from_min_max(top, egui::pos2(ui.min_rect().right(), ui.cursor().min.y))));
             }
         };
         if bar {
@@ -143,9 +138,7 @@ impl LayerPanel {
         for mut line in self.wire_lines(file, id) {
             ui.add_space(3.0);
             let stats = self.pick.canvas.small_stats(&line.from);
-            let w = wire_control(ui, p, &line.name, &line.defs, &mut line.v, stats.as_deref().map(|s| (s, used)), &mut |i, r| {
-                self.note_rect(format_args!("wire_setting:{id}:{}:{i}", line.place), place(r));
-            });
+            let w = wire_control(ui, p, &line.name, &line.defs, &mut line.v, stats.as_deref().map(|s| (s, used)));
             if w.changed {
                 wires.push((line.to, line.place, line.v));
             }

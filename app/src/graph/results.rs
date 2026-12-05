@@ -212,7 +212,6 @@ impl LayerPanel {
         self.link.notes.extend(p.notes.iter().cloned());
         self.link.version += 1;
         self.link.colour.take(p.colour.clone(), p.full);
-        crate::dev::trace::got(&p, self.link.version);
         let stats = Stats { sorted: Arc::new(p.stats.sorted), hist: Arc::new(p.stats.hist), hist_range: p.stats.hist_range };
         if !p.full {
             self.link.preview = Some(Preview { plane: p.plane, rect: p.rect, step: p.step, version: self.link.version, stats });

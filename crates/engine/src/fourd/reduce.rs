@@ -35,14 +35,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use super::{Cell, Held, HeldData, full};
 use crate::task::Stop;
 
-/// The most of a matrix kept on the graphics card: as much as the card has room for. Test
-/// switch: `STEM_CARD_GB` sets it, to try what a smaller card would do.
+/// The most of a matrix kept on the graphics card: as much as the card has room for.
 fn card_budget() -> u64 {
     #[cfg(test)]
     if let Some((c, _)) = *TEST_BUDGETS.lock().unwrap() {
         return c;
     }
-    std::env::var("STEM_CARD_GB").ok().and_then(|v| v.parse::<f64>().ok()).map_or(u64::MAX, |g| (g * (1u64 << 30) as f64) as u64)
+    u64::MAX
 }
 
 /// Main memory the card's copy of the matrix may take (the parts waiting to be sent across, and
@@ -52,10 +51,6 @@ fn host_budget(held: u64) -> u64 {
     #[cfg(test)]
     if let Some((_, h)) = *TEST_BUDGETS.lock().unwrap() {
         return h;
-    }
-    // Test switch: `STEM_CARD_HOST_GB` sets it.
-    if let Some(g) = std::env::var("STEM_CARD_HOST_GB").ok().and_then(|v| v.parse::<f64>().ok()) {
-        return (g * (1u64 << 30) as f64) as u64;
     }
     let ram = crate::system_ram().unwrap_or(8 << 30);
     crate::memory_free(held).map_or(ram / 4, |free| free.saturating_sub((ram / 4).max(2 << 30)))
@@ -73,20 +68,6 @@ pub(crate) static BUDGETS_SET: std::sync::Mutex<()> = std::sync::Mutex::new(());
 pub fn card() -> Option<Arc<fsb_gpu::Gpu>> {
     static CARD: std::sync::OnceLock<Option<Arc<fsb_gpu::Gpu>>> = std::sync::OnceLock::new();
     CARD.get_or_init(|| if std::env::var_os("STEM_NO_GPU").is_some() { None } else { fsb_gpu::Gpu::new().ok() }).clone()
-}
-
-/// Timing switch: `STEM_REDUCE_TIMES` set prints how long each step took.
-pub(crate) fn times() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("STEM_REDUCE_TIMES").is_some())
-}
-
-/// With [`times`] on, prints `what` and the time since `t`, and starts `t` again.
-pub(crate) fn lap(what: &str, t: &mut std::time::Instant) {
-    if times() {
-        eprintln!("  {what}: {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
-    }
-    *t = std::time::Instant::now();
 }
 
 /// Pattern pixels the matrix is binned down to, at most.
@@ -384,10 +365,7 @@ impl Table {
     /// A times `x` (pixels x l): positions x l. Blocks of positions each go to one core, which
     /// adds every column's stretch into its own small block of the result.
     fn mul(&self, x: &Mat<f32>) -> Mat<f32> {
-        let mut t0 = std::time::Instant::now();
-        let r = self.mul_(x);
-        lap(&format!("A x, {} columns", x.ncols()), &mut t0);
-        r
+        self.mul_(x)
     }
 
     fn mul_(&self, x: &Mat<f32>) -> Mat<f32> {
@@ -433,10 +411,7 @@ impl Table {
     /// A^T times `y` (positions x l): pixels x l. Blocks of columns each go to one core, which
     /// goes down them a stretch of positions at a time so that stretch of `y` stays in its cache.
     fn mul_t(&self, y: &Mat<f32>) -> Mat<f32> {
-        let mut t0 = std::time::Instant::now();
-        let r = self.mul_t_(y);
-        lap(&format!("A^T y, {} columns", y.ncols()), &mut t0);
-        r
+        self.mul_t_(y)
     }
 
     fn mul_t_(&self, y: &Mat<f32>) -> Mat<f32> {
@@ -445,10 +420,7 @@ impl Table {
 
     /// (A o A)^T y: as [`Table::mul_t`], every value squared.
     fn mul_t_squares(&self, y: &Mat<f32>) -> Mat<f32> {
-        let mut t0 = std::time::Instant::now();
-        let r = self.mul_t_of(y, true);
-        lap(&format!("(A o A)^T y, {} columns", y.ncols()), &mut t0);
-        r
+        self.mul_t_of(y, true)
     }
 
     fn mul_t_of(&self, y: &Mat<f32>, squares: bool) -> Mat<f32> {
@@ -1353,12 +1325,7 @@ fn pca(t: &Table, k: usize, stop: &Stop) -> Result<Pca, String> {
             let s = (0..p).map(|j| all[(j, 0)] as f64 - n as f64 * mean[j] as f64 * mean[j] as f64).sum::<f64>();
             (d, s.max(0.0))
         }
-        None => rayon::join(passes, || {
-            let mut t0 = std::time::Instant::now();
-            let s = t.col_sums(Some(&mean)).iter().sum::<f64>();
-            lap("total variance on the processor", &mut t0);
-            s
-        }),
+        None => rayon::join(passes, || t.col_sums(Some(&mean)).iter().sum::<f64>()),
     };
     let (q, z) = done?;
     let Svd { sv, right: comps, left } = svd_of(&q, &z, k)?;
@@ -1696,9 +1663,6 @@ fn hals(q: &Mat<f32>, bt: &Mat<f32>, w: &mut [f32], h: &mut [f32], k: usize, ite
         let off = off_h + off_w;
         let first = *offs.get_or_insert(off);
         errs.push(norm2 - inside + err);
-        if times() {
-            eprintln!("    pass {}: misfit {misfit:.6}, to Q B {:.6}, gradient {:.2e}", it + 1, (err / inside.max(1e-300)).sqrt(), off / first.max(1e-300));
-        }
         let level = it >= 10 && (errs[it - 10] - errs[it]).abs() <= NMF_LEVEL * errs[it];
         if off <= NMF_TOL * first || off <= NMF_NEAR * first && level {
             break;
@@ -1787,12 +1751,10 @@ pub fn run_with(prep: &Prepared, method: Method, k: usize, poisson: bool, stop: 
         }
         out
     };
-    let mut tl = std::time::Instant::now();
     let mut nmf_passes = 0;
     let (patterns, maps, weight, misfit, mean) = match (method, poisson) {
         (Method::Pca, false) => {
             let pc = pca(t, k, stop)?;
-            lap("PCA", &mut tl);
             let patterns = (0..pc.comps.ncols()).map(|c| unpack(&mut pc.comps.col(c).iter().copied())).collect();
             let maps = (0..pc.scores.ncols()).map(|c| pc.scores.col(c).iter().copied().collect()).collect();
             (patterns, maps, pc.share, None, Some(unpack(&mut pc.mean.iter().copied())))
@@ -1811,16 +1773,13 @@ pub fn run_with(prep: &Prepared, method: Method, k: usize, poisson: bool, stop: 
             // l a whole number of the card's widths (8) with the column of ones beside it.
             let l = ((k + 11).next_multiple_of(8) - 1).min(p).min(n).max(1);
             let r = range(t, l, poisson, 1, stop, "NMF", (0.05, 0.75))?;
-            lap("range", &mut tl);
             let Svd { sv, right, left } = svd_of(&r.q, &r.bt, k)?;
             // The data's mean: 1^T Q B 1 / (n p).
             let qs: Vec<f64> = (0..l).map(|c| r.q.col(c).iter().map(|v| *v as f64).sum()).collect();
             let bs: Vec<f64> = (0..l).map(|c| r.bt.col(c).iter().map(|v| *v as f64).sum()).collect();
             let avg = (qs.iter().zip(&bs).map(|(a, b)| a * b).sum::<f64>() / (n * p) as f64).max(0.0) as f32;
             let (mut w, mut h) = nndsvda(&sv, &left, &right, k, avg);
-            lap("start", &mut tl);
             let (misfit, passes) = hals(&r.q, &r.bt, &mut w, &mut h, k, 300, r.norm2, stop)?;
-            lap(&format!("HALS, {passes} passes"), &mut tl);
             nmf_passes = passes;
             // Scaled back to counts: each position's values times sqrt of its total, each pixel's
             // times sqrt of its.

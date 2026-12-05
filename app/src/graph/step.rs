@@ -269,10 +269,6 @@ impl LayerPanel {
             }
             self.link.dirty = true;
         }
-        #[cfg(feature = "dev")]
-        if let Some(name) = self.book.demo.take() {
-            self.graph_demo(&name, (id.0, id.1));
-        }
         // Filters saved last time go back on their image, if it is the first one on screen.
         if let Some(w) = self.book.waiting.take() {
             let src = self.source.clone().unwrap();
@@ -359,7 +355,6 @@ impl LayerPanel {
                 let settled = !self.link.dragging_slider;
                 w.cmp.shared = self.shares_contrast((id.0, id.1));
                 if let Some(content) = self.ask(&src, settled, w.cmp.probe.clone()) {
-                    crate::dev::trace::sent(|| content, settled);
                     // The same request again, once its finished result has come (a drag let go
                     // after a pause): the engine sends nothing new for it.
                     let again = self.link.last_asked == content && self.link.answered == Some(content);
@@ -480,7 +475,7 @@ impl LayerPanel {
                         self.runs.video.offer(key, f, r.plane.data.to_arc(), st, also);
                     }
                 }
-                self.link.scan_now = (r.data.is_some() || !r.reading.is_empty()).then(|| ScanNow { file: id.0, data: r.data.clone(), data_of: r.data_of.clone(), reading: r.reading.clone(), full: r.full, seq: self.link.version + 1, content: r.content });
+                self.link.scan_now = (r.data.is_some() || !r.reading.is_empty()).then(|| ScanNow { file: id.0, data: r.data.clone(), data_of: r.data_of.clone(), reading: r.reading.clone(), full: r.full });
                 let asking = self.asking(&src);
                 self.take_comps(id.0, &r.parts, r.curves.as_ref(), r.full, asking.as_deref());
                 self.take(r, &s, w.cmp);
@@ -523,7 +518,6 @@ impl LayerPanel {
         if let Some(l) = self.link.pending.clone() {
             let lid = (l.key, l.channel);
             if w.gpu.on_gpu(lid) {
-                crate::dev::trace::on_card(l.key);
                 self.link.full_stats = Some(Stats::of(&l));
                 self.link.full = Some(l);
                 self.link.pending = None;

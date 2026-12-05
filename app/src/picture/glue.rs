@@ -123,7 +123,7 @@ impl App {
         let marks = &self.marks;
         let any = || image.is_some_and(|i| !marks.of(i).is_empty());
         let inn = MenuIn { region_on: self.region.on, region_round: self.region.round, rulers: marks.rulers, across: marks.across, any_marks: &any };
-        let events = self.fft.menu(resp, m, which, &self.pal, &mut self.pic.disp, &self.layers, &inn);
+        let events = self.fft.menu(resp, m, which, &self.pal, &mut self.pic.disp, &inn);
         self.menu_events(events);
     }
 
@@ -178,7 +178,6 @@ impl App {
     /// The picture or pictures in the main area. True when a side view drew them.
     fn main_pictures(&mut self, ui: &mut egui::Ui) -> bool {
         let rect = ui.max_rect();
-        self.layers.note_rect("main_picture", rect);
         if self.layers.viewer() == crate::picture::viewer::Viewer::Plot {
             self.plot_view(ui, rect);
             return false;
@@ -217,10 +216,7 @@ impl App {
             self.pic.part_label(ui, a, Which::Before, "Before", &around!(self));
             self.pic.part_label(ui, b, Which::After, "After", &around!(self));
             if let Some(e) = ui.input(|i| i.pointer.hover_pos()).and_then(|q| self.pic.echo(q, a, b, &around!(self))) {
-                self.layers.note_rect("cursor_echo", Rect::from_center_size(e, egui::vec2(1.0, 1.0)));
                 crosshair(ui, e);
-            } else {
-                self.layers.note_rect("cursor_echo", Rect::NOTHING);
             }
         } else if let [left, right] = parts.as_slice() {
             // An FFT beside an image (Bragg): the divider can be dragged, and the right half says
@@ -245,10 +241,7 @@ impl App {
             self.pic.part_label(ui, b, rw, &self.layers.side_name(rw), &around!(self));
             // The pointer's place, echoed in the other half: only between two of the same kind.
             if let Some(e) = ui.input(|i| i.pointer.hover_pos()).filter(|_| !beside).and_then(|q| if matches!(left, Part::Image(_)) { self.pic.echo(q, a, b, &around!(self)) } else { echo_point(q, a, b) }) {
-                self.layers.note_rect("cursor_echo", Rect::from_center_size(e, egui::vec2(1.0, 1.0)));
                 crosshair(ui, e);
-            } else {
-                self.layers.note_rect("cursor_echo", Rect::NOTHING);
             }
         } else {
             let s = self.pic.slots.slot("main left");
@@ -289,7 +282,6 @@ impl App {
             Some(q) if matches!(parts[0], Part::Image(_)) => self.pic.echoes(q, parts.iter().map(which).collect::<Vec<_>>().as_slice(), &cells, &around!(self)),
             _ => Vec::new(),
         };
-        self.layers.note_rect("cursor_echo", echoes.first().map_or(Rect::NOTHING, |e| Rect::from_center_size(*e, egui::vec2(1.0, 1.0))));
         for e in echoes {
             crosshair(ui, e);
         }
@@ -320,7 +312,6 @@ impl App {
         if r.hovered() || r.dragged() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
-        self.layers.note_rect("divider_line", grip);
         let painter = ui.painter_at(rect);
         painter.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], egui::Stroke::new(3.0, Color32::from_black_alpha(190)));
         painter.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], egui::Stroke::new(1.3, if r.hovered() || r.dragged() { Color32::WHITE } else { Color32::from_gray(210) }));
@@ -635,7 +626,7 @@ impl App {
         if in_main {
             self.measure_draw_fft(ui, rect, &v, unit_of(&m));
         } else {
-            if self.fft.small_zoom_buttons(ui, rect, &m, v, &self.pal, self.region.on, &self.layers) {
+            if self.fft.small_zoom_buttons(ui, rect, &m, v, &self.pal, self.region.on) {
                 self.region.on = !self.region.on;
             }
         }
@@ -755,8 +746,6 @@ impl App {
                 self.spec.hover = None;
             }
         }
-        self.layers.note_rect("4d_pattern", a);
-        self.layers.note_rect("4d_image", b);
         let slot = self.pic.slots.slot("main right");
         self.pic.drawn.push((Part::Image(w), b, true));
         self.image_in(ui, b, true, w, slot, 0, Some(view));
@@ -788,7 +777,6 @@ impl App {
                 SideView::Spectrum => self.spectrum_strip(ui, r),
             }
         }
-        self.layers.note_rect("cursor_echo", Rect::NOTHING);
     }
 
     /// A pane's buttons at its top right: the view's own on its pane (`left`); on the image, 1:1

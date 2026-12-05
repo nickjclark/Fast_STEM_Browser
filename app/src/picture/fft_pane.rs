@@ -448,7 +448,6 @@ impl FftPane {
             let area: Option<Area> = inn.region.on.then(|| inn.region.area(pixels.w * pixels.step, pixels.h * pixels.step, pixels.nm_per_px));
             let round = area.is_some() && inn.region.round;
             let key = hash_of((id, window, padding, area, round));
-            crate::dev::trace::fft_asked(key, id);
             keys.push((w, key));
             if self.get(key).is_none() {
                 jobs.push((key, w.index(), Work::Transform(Box::new(Request { pixels, area, window, padding, round }))));
@@ -501,7 +500,6 @@ impl FftPane {
             if current {
                 self.tracks[t].shown_place = place;
             } else if inn.pic.gpu.on_gpu((m.picture.key, 0)) {
-                crate::dev::trace::fft_shown(key);
                 self.tracks[t].shown = Some(m);
                 self.tracks[t].shown_place = place;
             } else {
@@ -579,7 +577,7 @@ impl FftPane {
 
     /// Fit, 1:1 and the opening view, small, in the bottom right corner of the small pane, and
     /// the FFT region's switch beside them. True when the switch was pressed.
-    pub(crate) fn small_zoom_buttons(&mut self, ui: &mut egui::Ui, rect: Rect, m: &Arc<FftImage>, v: FftView, p: &Pal, region_on: bool, layers: &LayerPanel) -> bool {
+    pub(crate) fn small_zoom_buttons(&mut self, ui: &mut egui::Ui, rect: Rect, m: &Arc<FftImage>, v: FftView, p: &Pal, region_on: bool) -> bool {
         // From the right: Reset, 1:1, Fit, then Region. Each is as wide as its text, never
         // wrapped; buttons that don't fit in the pane are left out, Region first.
         let names = [(Some(FftZoom::Open), "Reset"), (Some(FftZoom::Actual), "1:1"), (Some(FftZoom::Fit), "Fit"), (None, "Region")];
@@ -601,11 +599,9 @@ impl FftPane {
             let clicked = ui.put(r, b).clicked();
             match z {
                 None => {
-                    layers.note_rect("region_button", r);
                     toggled |= clicked;
                 }
                 Some(z) => {
-                    layers.note_rect(format_args!("small_fft_{name}"), r);
                     if clicked {
                         self.set_view(m, z.view(m, v, rect, ui.ctx().pixels_per_point()));
                         if z == FftZoom::Open {
@@ -620,7 +616,7 @@ impl FftPane {
 
     /// The FFT's right-click menu. What it changes of its own is changed at once; what belongs to
     /// the other panels comes back as events.
-    pub(crate) fn menu(&mut self, resp: &egui::Response, m: Option<&Arc<FftImage>>, which: Which, p: &Pal, disp: &mut Display, layers: &LayerPanel, inn: &MenuIn) -> Vec<MenuEvent> {
+    pub(crate) fn menu(&mut self, resp: &egui::Response, m: Option<&Arc<FftImage>>, which: Which, p: &Pal, disp: &mut Display, inn: &MenuIn) -> Vec<MenuEvent> {
         let mut events = Vec::new();
         let config = egui::Popup::context_menu(resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
         config.show(|ui| {
@@ -645,7 +641,7 @@ impl FftPane {
             ui.separator();
             ui.label(RichText::new("Contrast").size(11.0).color(p.text3));
             disp.fft_display(ui, p, m.map(|x| &**x), true);
-            self.polar_choice(ui, p, layers);
+            self.polar_choice(ui, p);
             ui.label(RichText::new("FFT from").size(11.0).color(p.text3));
             ui.horizontal(|ui| {
                 if ui.selectable_label(!inn.region_on, "Whole image").clicked() {
@@ -698,14 +694,13 @@ impl FftPane {
     }
 
     /// Display: Cartesian or log-polar, in the FFT's right-click menu.
-    pub(crate) fn polar_choice(&mut self, ui: &mut egui::Ui, p: &Pal, layers: &LayerPanel) {
+    pub(crate) fn polar_choice(&mut self, ui: &mut egui::Ui, p: &Pal) {
         ui.label(RichText::new("Display").size(11.0).color(p.text3));
         ui.horizontal(|ui| {
             if ui.selectable_label(!self.polar.on, "Cartesian").clicked() {
                 self.polar.on = false;
             }
             let polar = ui.selectable_label(self.polar.on, "Log-polar");
-            layers.note_rect("polar_on", polar.rect);
             if polar.clicked() {
                 self.polar.on = true;
             }

@@ -24,7 +24,6 @@ use fsb_engine::sched::{Scheduler, Stage, ThumbResult};
 use fsb_engine::thumb::ThumbMeta;
 
 use crate::args::Args;
-use crate::dev::Dev;
 use nav::{ListReq, ListRes, Place};
 
 /// The most files that keep a full-size thumbnail.
@@ -387,13 +386,13 @@ impl Browser {
     /// The next folder listing that has arrived, if there is one: the folder asked for, a change
     /// in it, or whether it can be reached. Answers to an older request are dropped. `args` holds
     /// the file to select in the first folder opened.
-    pub(crate) fn take_listing(&mut self, args: &mut Args, dev: &mut Dev) -> Option<Events> {
+    pub(crate) fn take_listing(&mut self, args: &mut Args) -> Option<Events> {
         let r = self.list_rx.try_recv().ok()?;
         let mut ev = Events::default();
         match r {
             ListRes::Opened { generation, dir, listing, ms, file } => {
                 if generation == self.open_gen {
-                    ev.add(self.on_opened(dir, listing, ms, file, args, dev));
+                    ev.add(self.on_opened(dir, listing, ms, file, args));
                 }
             }
             ListRes::Failed { generation, path, message } => {

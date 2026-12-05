@@ -181,10 +181,10 @@ pub(super) fn range_histogram(ui: &mut egui::Ui, p: &Pal, stats: &SmallStats, lo
 /// What a wire into a box has set: its name on the left, its tick settings (Invert) and its number
 /// (Weight) on the right, and the number's slider under them. `defs`, `v`: the wire's settings
 /// (`InputDef::per_wire`); a setting that is neither a number nor an Off/On choice is not drawn
-/// here. `drawn` is told where each setting's control is.
+/// here.
 /// With `ranges` (what its picture holds, and whether the box uses the ranges) the line also has a
 /// histogram with handles for its first two Auto settings (Low and High).
-pub(super) fn wire_control(ui: &mut egui::Ui, p: &Pal, name: &str, defs: &[ParamDef], v: &mut Params, ranges: Option<(&SmallStats, bool)>, drawn: &mut dyn FnMut(usize, Rect)) -> Touched {
+pub(super) fn wire_control(ui: &mut egui::Ui, p: &Pal, name: &str, defs: &[ParamDef], v: &mut Params, ranges: Option<(&SmallStats, bool)>) -> Touched {
     let mut t = Touched::default();
     let number = defs.iter().position(|d| matches!(d.kind, Kind::Num { .. }));
     ui.horizontal(|ui| {
@@ -194,8 +194,7 @@ pub(super) fn wire_control(ui: &mut egui::Ui, p: &Pal, name: &str, defs: &[Param
                 if let Kind::Choice(options) = &d.kind {
                     if options.len() > 2 {
                         let mut at = v[i].choice().min(options.len() - 1);
-                        let r = choice_list(ui, d.label, options, &mut at);
-                        drawn(i, r.rect);
+                        choice_list(ui, d.label, options, &mut at);
                         if at != v[i].choice() {
                             v[i] = Value::Choice(at);
                             t |= Touched::SET;
@@ -208,7 +207,6 @@ pub(super) fn wire_control(ui: &mut egui::Ui, p: &Pal, name: &str, defs: &[Param
                 }
                 let mut on = v[i].choice() == 1;
                 let r = ui.checkbox(&mut on, RichText::new(d.label).size(11.5));
-                drawn(i, r.rect);
                 if r.changed() {
                     v[i] = Value::Choice(on as usize);
                     t |= Touched::SET;
@@ -231,7 +229,6 @@ pub(super) fn wire_control(ui: &mut egui::Ui, p: &Pal, name: &str, defs: &[Param
         let focused = ui.memory(|m| m.focused());
         let was = x;
         let r = num_slider(ui, &mut x, min, max, log, int);
-        drawn(n, r.rect);
         t.dragging |= r.dragged();
         t.released |= r.drag_stopped();
         if (left || right) && focused == Some(r.id) {
@@ -247,8 +244,7 @@ pub(super) fn wire_control(ui: &mut egui::Ui, p: &Pal, name: &str, defs: &[Param
         let mut autos = defs.iter().enumerate().filter(|(_, d)| matches!(d.kind, Kind::Auto { .. })).map(|(i, _)| i);
         if let (Some(lo), Some(hi)) = (autos.next(), autos.next()) {
             let (mut a, mut b) = (v[lo].num(), v[hi].num());
-            let (r, at) = range_histogram(ui, p, stats, &mut a, &mut b, on);
-            drawn(lo, at);
+            let (r, _) = range_histogram(ui, p, stats, &mut a, &mut b, on);
             if r.changed {
                 v[lo] = Value::Num(a);
                 v[hi] = Value::Num(b);
@@ -475,7 +471,7 @@ pub(super) fn weights_control(ui: &mut egui::Ui, p: &Pal, d: &ParamDef, val: &mu
 /// never cross. `drawn` is told where the slider is. Returns whether they changed, are being
 /// dragged, or were let go.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn range_control(ui: &mut egui::Ui, p: &Pal, id: u64, info: &ImageInfo, defs: &[ParamDef], vals: &mut Params, a: usize, b: usize, drawn: &mut dyn FnMut(Rect)) -> Touched {
+pub(super) fn range_control(ui: &mut egui::Ui, p: &Pal, id: u64, info: &ImageInfo, defs: &[ParamDef], vals: &mut Params, a: usize, b: usize) -> Touched {
     let (Kind::Num { min, max, log, .. }, Kind::Num { .. }) = (&defs[a].kind, &defs[b].kind) else { return Touched::default() };
     let (min, max, log) = (*min, *max, *log);
     let (mut lo, mut hi) = (vals[a].num().min(vals[b].num()), vals[a].num().max(vals[b].num()));
@@ -491,7 +487,6 @@ pub(super) fn range_control(ui: &mut egui::Ui, p: &Pal, id: u64, info: &ImageInf
         });
     });
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width() - 2.0, 20.0), Sense::click_and_drag());
-    drawn(rect);
     let track = rect.shrink2(egui::vec2(7.0, 0.0));
     let to_t = |v: f64| if log { (v / min).ln() / (max / min).ln() } else { (v - min) / (max - min) };
     let from_t = |t: f64| if log { min * (max / min).powf(t) } else { min + t * (max - min) };
@@ -535,9 +530,9 @@ pub(super) fn range_control(ui: &mut egui::Ui, p: &Pal, id: u64, info: &ImageInf
 }
 
 /// The image's radial FFT with the filter's response over it, and draggable cut-offs.
-/// `profile`: the radial FFT, once there is one. `drawn` is told where each cut-off's handle is.
+/// `profile`: the radial FFT, once there is one.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn response_plot(ui: &mut egui::Ui, p: &Pal, plot: &Plot, profile: Option<&Profile>, id: u64, info: &ImageInfo, defs: &[ParamDef], vals: &mut Params, height: f32, drawn: &mut dyn FnMut(usize, Rect)) -> Touched {
+pub(super) fn response_plot(ui: &mut egui::Ui, p: &Pal, plot: &Plot, profile: Option<&Profile>, id: u64, info: &ImageInfo, defs: &[ParamDef], vals: &mut Params, height: f32) -> Touched {
     let mut touched = Touched::default();
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::hover());
     let area = Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.bottom() - 16.0));
@@ -592,7 +587,6 @@ pub(super) fn response_plot(ui: &mut egui::Ui, p: &Pal, plot: &Plot, profile: Op
         let x = to_x(f);
         let hit = Rect::from_center_size(Pos2::new(x, area.center().y), egui::vec2(12.0, area.height()));
         let r = ui.interact(hit, ui.scope_id().with(("cutoff", id, pi)), Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeHorizontal).on_hover_text(defs[pi].label);
-        drawn(pi, hit);
         let strong = r.hovered() || r.dragged();
         painter.line_segment([Pos2::new(x, area.top()), Pos2::new(x, area.bottom())], Stroke::new(if strong { 2.0 } else { 1.2 }, p.accent));
         painter.circle_filled(Pos2::new(x, area.top() + 5.0), if strong { 4.5 } else { 3.5 }, p.accent);

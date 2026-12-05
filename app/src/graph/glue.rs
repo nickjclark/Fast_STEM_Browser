@@ -104,23 +104,8 @@ impl App {
         self.layers.original_label()
     }
 
-    /// Adds the box with this id as the Add menu does.
-    #[cfg(feature = "dev")]
-    pub(crate) fn add_box_named(&mut self, id: &str) -> bool {
-        self.layers.add_box_named(id)
-    }
 
-    /// Adds the box with this id wired from `from`, as a wire let go on empty canvas does.
-    #[cfg(feature = "dev")]
-    pub(crate) fn add_box_wired(&mut self, id: &str, from: fsb_engine::graph::OutRef) -> bool {
-        self.layers.add_box_wired(id, from)
-    }
 
-    /// The boxes the Add menu lets be chosen now, each as "group/name".
-    #[cfg(feature = "dev")]
-    pub(crate) fn menu_boxes(&self) -> Vec<String> {
-        self.layers.menu_boxes()
-    }
 
     // ---------------------------------------------------------------- once a frame
 

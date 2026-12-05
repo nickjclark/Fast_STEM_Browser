@@ -21,17 +21,7 @@ impl App {
         }
     }
 
-    /// The spectrum image the pane is of, once the engine has sent it.
-    #[cfg(feature = "dev")]
-    pub(crate) fn spectrum_signal(&self) -> Option<std::sync::Arc<fsb_engine::spectrum::EelsSignal>> {
-        around!(self).signal()
-    }
 
-    /// The energy window box in hand, with its file and settings.
-    #[cfg(feature = "dev")]
-    pub(crate) fn spectrum_hand(&self) -> Option<(u64, fsb_engine::graph::BoxId, fsb_engine::filters::Params)> {
-        around!(self).hand()
-    }
 
     /// Nothing is being read or made for the spectrum view and the picture is the finished one
     /// (for `--screenshot`).
@@ -89,17 +79,7 @@ impl App {
         self.spec.comps_shown(&around!(self))
     }
 
-    /// The spectrum of a component is on the spectrum pane, for the checks.
-    #[cfg(feature = "dev")]
-    pub(crate) fn spectrum_component_shown(&self) -> Option<usize> {
-        self.spec.component_shown(&around!(self))
-    }
 
-    /// The spectrum of the component picked, with its name, for the pane.
-    #[cfg(feature = "dev")]
-    pub(crate) fn spectrum_component_curve(&self) -> Option<(fsb_engine::spectrum::Curve, String)> {
-        self.spec.component_curve(&around!(self))
-    }
 
     /// The components under the panes: the scree plot, then each component's map.
     pub(crate) fn spectrum_strip(&mut self, ui: &mut egui::Ui, rect: Rect) {

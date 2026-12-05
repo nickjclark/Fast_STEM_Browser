@@ -9,7 +9,6 @@ use std::cell::OnceCell;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 
 use fsb_engine::graph::{self, Absent, Asked, BoxId, Curves, Data, DataKind, Feed, FileId, Files, Graph, Image, InRef, Node, OnDisk, OnScreen, OutRef, OutputDef, Picture, REMOVED, Recipe, Request, Results, Shape, Shown, What};
 use fsb_engine::contrast::display_stats;
@@ -307,18 +306,6 @@ pub(crate) struct Arrived {
     pub step: usize,
     /// For the contrast, and a full result's 4 x 4 shrunk copy.
     pub stats: graph::Stats,
-    /// When the engine handed it over.
-    #[cfg_attr(not(feature = "dev"), allow(dead_code))]
-    pub at: Instant,
-    /// Taken from what the engine kept, not worked out; and the time spent working it out.
-    #[cfg_attr(not(feature = "dev"), allow(dead_code))]
-    pub cached: bool,
-    #[cfg_attr(not(feature = "dev"), allow(dead_code))]
-    pub work_ms: f64,
-    /// A slow row has no result for these settings yet, so it passed its input through: this is
-    /// not that row's result.
-    #[cfg_attr(not(feature = "dev"), allow(dead_code))]
-    pub passed_through: bool,
     /// Rows that could not run (they pass their input through), with the reason.
     pub errors: Vec<(u64, String)>,
     /// What rows say about this result.
@@ -368,12 +355,6 @@ pub(crate) struct ScanNow {
     pub reading: Vec<graph::Reading>,
     /// The picture beside it is the finished result, not a quick one.
     pub full: bool,
-    /// How many results the window had taken in when this one came.
-    #[cfg_attr(not(feature = "dev"), allow(dead_code))]
-    pub seq: u64,
-    /// The request it answers (`LayerPanel::last_asked`).
-    #[cfg_attr(not(feature = "dev"), allow(dead_code))]
-    pub content: u64,
 }
 
 impl ScanNow {
@@ -417,10 +398,9 @@ pub(super) fn arrived(sent: &Sent, r: Results) -> Option<Arrived> {
     }
     let [lead, before, after, residual, third, fourth] = shown;
     let lead = lead?;
-    let (key, full, cached, work_ms) = (lead.key, lead.full, lead.cached, lead.work_ms);
+    let (key, full) = (lead.key, lead.full);
     let on: Vec<&super::recipes::Row> = sent.rows.iter().filter(|l| l.on).collect();
     let state = |l: &super::recipes::Row| r.boxes.iter().find(|b| b.node == BoxId(l.id));
-    let passed_through = on.iter().any(|l| l.filter.slow() && state(l).is_some_and(|b| b.passed));
     // A box that is not a row of the list (one that joins, on the way to its start) has its
     // errors and notes too.
     let others: Vec<&graph::BoxState> = r.boxes.iter().filter(|b| !sent.rows.iter().any(|l| l.id == b.node.0)).collect();
@@ -442,10 +422,6 @@ pub(super) fn arrived(sent: &Sent, r: Results) -> Option<Arrived> {
         rect,
         step,
         stats,
-        at: r.at,
-        cached,
-        work_ms,
-        passed_through,
         errors,
         notes,
         compare,

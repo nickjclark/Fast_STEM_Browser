@@ -152,7 +152,6 @@ impl Region {
         }
         let a = self.area(w, h, nm_per_px);
         let square = on_screen(view, rect, a);
-        crate::dev::note_rect("region", square);
         if resp.drag_started_by(egui::PointerButton::Primary) {
             // Where the button went down: by now the pointer has already moved a little.
             self.held = ui.input(|i| i.pointer.press_origin()).and_then(|q| grip_at(square, q));

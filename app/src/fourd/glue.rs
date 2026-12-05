@@ -35,11 +35,6 @@ impl App {
         self.fourd.settled(&around!(self), self.fourd_on())
     }
 
-    /// The pattern of a component is on the pattern pane, for the checks.
-    #[cfg(feature = "dev")]
-    pub(crate) fn fourd_component_shown(&self) -> Option<usize> {
-        self.fourd.component_shown()
-    }
 
     /// Once a frame: what the last file picked is let go when another comes, and what is found
     /// once for each scan is found.
@@ -49,11 +44,6 @@ impl App {
         self.fourd_events();
     }
 
-    /// The scan's rows and columns of positions, for the checks.
-    #[cfg(feature = "dev")]
-    pub(crate) fn fourd_scan_dims(&self) -> Option<[usize; 2]> {
-        FourDUi::scan_dims(&around!(self))
-    }
 
     /// What the image beside the pattern is called.
     pub(crate) fn fourd_image_name(&self) -> Option<String> {

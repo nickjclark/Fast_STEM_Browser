@@ -138,13 +138,12 @@ impl App {
         // tool is out.
         if self.measure_panel_wanted() && !self.n2v.open {
             let most = (ui.available_height() * 0.5).max(120.0);
-            let panel = egui::Panel::bottom("measurements")
+            egui::Panel::bottom("measurements")
                 .resizable(true)
                 .default_size((ui.available_height() * 0.24).clamp(110.0, 250.0))
                 .size_range(80.0..=most)
                 .frame(egui::Frame::NONE.fill(p.bg2).inner_margin(egui::Margin { left: 12, right: 12, top: 6, bottom: 6 }))
                 .show(ui, |ui| self.measure_panel(ui));
-            self.layers.note_rect("measure_panel", panel.response.rect);
         }
 
         // The main image, last: it takes whatever space is left.

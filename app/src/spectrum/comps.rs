@@ -18,11 +18,6 @@ impl SpecUi {
         env.comps().is_some_and(|c| c.maps.iter().any(Option::is_some))
     }
 
-    /// The spectrum of a component is on the spectrum pane, for the checks.
-    #[cfg(feature = "dev")]
-    pub(super) fn component_shown(&self, env: &Around) -> Option<usize> {
-        env.comps().filter(|c| c.curves.is_some()).map(|c| c.frame)
-    }
 
     /// The spectrum of the component picked, with its name, for the pane.
     pub(super) fn component_curve(&self, env: &Around) -> Option<(Curve, String)> {
@@ -102,13 +97,9 @@ impl SpecUi {
                 .collect();
             self.comp_tex = Some((c.seq, tex));
         }
-        env.layers.note_rect("spectrum_strip_items", rest);
         let tex = self.comp_tex.as_ref().map_or(&[][..], |(_, t)| t.as_slice());
         let ticks = env.layers.strip_ticks(c.tool, tex.len());
         let out = crate::components::strip(ui, rest, &p, "spectrum components", tex, &report.scree, Some(c.frame), ticks.as_ref().map(|t| t.3.as_slice()));
-        for (k, r) in out.ticks.iter().enumerate() {
-            env.layers.note_rect(format_args!("spectrum_strip_tick:{k}"), *r);
-        }
         if let Some(k) = out.clicked {
             self.tell(Event::SetComp(c.tool, k));
         }

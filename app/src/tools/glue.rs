@@ -280,47 +280,6 @@ impl App {
     }
 }
 
-// The dev build's checks: `--measure-demo` and what the scripted check of the layers reads.
-#[cfg(feature = "dev")]
-impl App {
-    /// Test switch `--measure-demo` (dev build): one of each measurement on the first image shown.
-    pub(crate) fn measure_demo_step(&mut self) {
-        if !(self.args.dev.measure_demo || self.args.dev.colour_demo) {
-            return;
-        }
-        let Some(s) = self.shown.clone() else { return };
-        let a = self.tools_around();
-        let colours = self.args.dev.colour_demo;
-        if !self.measure.demo(&a, &s, colours) {
-            return;
-        }
-        self.args.dev.measure_demo = false;
-        self.args.dev.colour_demo = false;
-        if colours {
-            self.marks.add((s.key, s.channel), [0.081, 0.012]);
-            self.marks.add((s.key, s.channel), [0.036, -0.074]);
-        }
-    }
-
-    /// For the scripted check (dev build): each measurement of the image on screen, and its points.
-    pub(crate) fn measure_list(&self) -> Vec<(super::measure_ui::Tool, Vec<[f64; 2]>)> {
-        let a = self.tools_around();
-        self.measure.list(&a)
-    }
-
-    /// For the scripted check (dev build): each region's shape and how many pixels its statistics counted.
-    pub(crate) fn measure_region_counts(&self) -> Vec<(super::overlays::shapes::ShapeKind, Vec<[f64; 2]>, Option<u64>)> {
-        let a = self.tools_around();
-        self.measure.region_counts(&a)
-    }
-
-    /// For the scripted check (dev build): start from no measurements on this image.
-    pub(crate) fn measure_clear_for_script(&mut self) {
-        let a = self.tools_around();
-        self.measure.clear(&a);
-    }
-}
-
 /// What picking an entry of the channel list shows: a channel the window reads, or another thing
 /// the file holds, by its key.
 #[derive(Clone)]
@@ -365,7 +324,6 @@ impl App {
                 }
                 if fft {
                     let r = ui.small_button("Reset");
-                    self.layers.note_rect("fft_reset", r.rect);
                     if r.clicked() {
                         self.fft.zoom_to = Some(crate::picture::fft_pane::FftZoom::Open);
                     }
@@ -373,7 +331,6 @@ impl App {
                 if fft {
                     let on = self.region.on;
                     let toggle = ui.selectable_label(on, "Region");
-                    self.layers.note_rect("region_button", toggle.rect);
                     if toggle.clicked() {
                         self.region.on = !on;
                     }
@@ -391,8 +348,7 @@ impl App {
                 if room >= ROOM_FOR_GROUPS || self.layers.data_in_hand().is_some() {
                     self.filter_menus(ui);
                 } else {
-                    let menu = ui.menu_button("Filters", |ui| self.filter_list(ui));
-                    self.layers.note_rect("add", menu.response.rect);
+                    ui.menu_button("Filters", |ui| self.filter_list(ui));
                 }
                 ui.min_rect().left()
             })
@@ -427,11 +383,6 @@ impl App {
                         ui.add_space(10.0);
                     }
                     let b = ui.selectable_label(self.pic.cmp.mode == m, RichText::new(&name).size(12.0));
-                    let key = match m {
-                        ViewMode::Layer(_) => name.replace(' ', "_"),
-                        _ => m.name().replace(' ', "_"),
-                    };
-                    self.layers.note_rect(format_args!("view_{key}"), b.rect);
                     all = all.union(b.rect);
                     if b.clicked() {
                         self.show_view(m);
@@ -508,8 +459,7 @@ impl App {
             if !usable {
                 continue;
             }
-            let menu = ui.add_enabled_ui(info.is_some(), |ui| ui.menu_button(short_group(group), |ui| self.filter_group(ui, group, &filters))).inner;
-            self.layers.note_rect(format_args!("menu_{group}"), menu.response.rect);
+            ui.add_enabled_ui(info.is_some(), |ui| ui.menu_button(short_group(group), |ui| self.filter_group(ui, group, &filters))).inner;
         }
     }
 
@@ -517,19 +467,17 @@ impl App {
     fn scan_menus(&mut self, ui: &mut egui::Ui) {
         let mut chosen = None;
         for (group, defs) in self.layers.data_menus().into_iter().rev() {
-            let menu = ui.menu_button(group, |ui| {
+            ui.menu_button(group, |ui| {
                 ui.set_min_width(190.0);
                 ui.label(RichText::new(group).size(11.0).color(self.pal.text3));
                 for d in &defs {
                     let item = ui.button(d.name());
-                    self.layers.note_rect(format_args!("add_{}", d.id()), item.rect);
                     if item.clicked() {
                         chosen = Some(d.clone());
                         ui.close();
                     }
                 }
             });
-            self.layers.note_rect(format_args!("menu_{group}"), menu.response.rect);
         }
         if let Some(d) = chosen {
             self.layers.add_from_data_menu(d);
@@ -546,7 +494,6 @@ impl App {
             }
             // A filter added from a view of its own opens that view (Noise2Void, trained there).
             let item = ui.button(crate::graph::add_label(f.as_ref()));
-            self.layers.note_rect(format_args!("add_{}", f.id()), item.rect);
             if item.clicked() {
                 match crate::graph::filter_ui::of(f.as_ref()).and_then(|x| x.open_view).filter(|_| f.added_from_view()) {
                     Some(open) => open(self),

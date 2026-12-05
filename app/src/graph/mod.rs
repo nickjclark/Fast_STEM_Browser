@@ -8,7 +8,7 @@ use fsb_engine::filters::fft_view::Pixels;
 use fsb_engine::filters::video::{self, Video};
 use fsb_engine::filters::{Filter, ImageInfo, Layer, LayerView, OpensOn, Plane, Registry, ViewKind};
 use fsb_engine::loader::Loaded;
-use eframe::egui::{self, Color32, Pos2, Rect, Stroke};
+use eframe::egui::{self, Color32, Pos2, Stroke};
 
 use crate::picture::compare::{Compare, Probe, Shows, ViewMode, Which, probe_for_level};
 use crate::{Args, picture::view};
@@ -40,10 +40,6 @@ mod step;
 pub(crate) mod places;
 pub(crate) mod feed;
 pub(crate) mod saved;
-#[cfg(feature = "dev")]
-pub(crate) mod graph_script;
-#[cfg(feature = "dev")]
-pub(crate) mod scripts;
 pub(crate) mod layer_views;
 mod link;
 
@@ -212,12 +208,6 @@ impl LayerPanel {
     /// What is known about the image the layers work on.
     pub fn source_info(&self) -> Option<ImageInfo> {
         self.source.as_ref().map(|s| s.info.clone())
-    }
-
-    /// Remember where a control is, for the scripted checks of the dev build; nothing without it.
-    /// A name made up from parts is best given as `format_args!`, which costs nothing then.
-    pub fn note_rect(&self, name: impl std::fmt::Display, r: Rect) {
-        crate::dev::note_rect(name, r);
     }
 
     /// The one selected layer.
@@ -724,3 +714,26 @@ pub(crate) fn add_label(f: &dyn Filter) -> String {
     if f.added_from_view() { format!("{}…", f.name()) } else { f.name().to_string() }
 }
 
+/// What the screenshot waits for (dev build).
+#[cfg(feature = "dev")]
+impl LayerPanel {
+    /// The selected layer's extras are still being worked out.
+    pub(crate) fn tool_busy(&self) -> bool {
+        self.extras.bragg.fft.busy() || self.extras.gpa.fft.busy() || self.extras.data_job.is_some()
+    }
+
+    /// The filters have run on every frame of the series `s` that they keep, where they run on
+    /// the whole of it (for `--screenshot`).
+    pub(crate) fn video_settled(&self, s: &fsb_engine::loader::Loaded) -> bool {
+        let Some(src) = self.source.as_ref().filter(|x| (x.id.0, x.id.1) == (s.key, s.channel)) else { return true };
+        let file = (src.id.0, src.id.1);
+        let layers = self.as_layers(file);
+        if !layers.iter().any(|l| l.on) {
+            return self.runs.video_key.is_none();
+        }
+        if s.nframes < 2 || !s.complete || !self.runs_as_video(file, &layers) {
+            return true;
+        }
+        self.runs.video_key.is_some() && self.runs.video_key == self.whole_key(file) && self.runs.video.status().is_some_and(|x| x.finished)
+    }
+}

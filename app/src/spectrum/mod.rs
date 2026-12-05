@@ -34,8 +34,6 @@ use crate::picture::pane::PanZoom;
 mod around;
 mod comps;
 mod glue;
-#[cfg(feature = "dev")]
-pub(crate) mod script;
 
 use around::{Around, Event};
 
@@ -284,7 +282,6 @@ impl SpecUi {
             }
             let at = if y - plot.top() > 16.0 { (Pos2::new(plot.left() + 4.0, y - 2.0), egui::Align2::LEFT_BOTTOM) } else { (Pos2::new(plot.left() + 4.0, y + 2.0), egui::Align2::LEFT_TOP) };
             painter.text(at.0, at.1, txt, font.clone(), p.accent);
-            env.layers.note_rect("spectrum_zero_level", Rect::from_x_y_ranges(plot.x_range(), y - 1.0..=y + 1.0));
         }
         let near_level = |y: f32| level_y.is_some_and(|ly| (y - ly).abs() <= 5.0);
         // The window's energies.

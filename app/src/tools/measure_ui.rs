@@ -36,9 +36,6 @@ use crate::tools::overlays::{ImagePane, Shown};
 use crate::tools::around::{Around, Event, PanelIn};
 use crate::style::Pal;
 
-// `--measure-demo` and what the scripted check of the layers reads (dev build).
-#[cfg(feature = "dev")]
-mod scripts;
 
 /// How close to a handle the pointer must be to pick it up, in screen points.
 const GRAB: f32 = 9.0;
@@ -1240,8 +1237,7 @@ impl Measure {
             let area = egui::Area::new(egui::Id::unique("measure menu")).order(egui::Order::Foreground).fixed_pos(at).show(ui.ctx(), |ui| {
                 egui::Frame::menu(ui.style()).show(ui, |ui| colours::colour_menu(ui, current, auto)).inner
             });
-            let (pick, delete) = area.inner;
-            crate::dev::note_rect("measure_delete", delete);
+            let (pick, _) = area.inner;
             let outside = ui.input(|q| q.pointer.any_pressed() && q.pointer.interact_pos().is_some_and(|x| !area.response.rect.contains(x)));
             match pick {
                 Some(Pick::Delete) => remove = Some(i),

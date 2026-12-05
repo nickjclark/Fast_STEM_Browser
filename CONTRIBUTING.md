@@ -71,11 +71,14 @@ and `hspy.rs` are examples).
 ## Tests
 
 ```
-cargo test
+cargo test -p fsb_engine
 ```
 
-This builds and tests everything but `crates/devtools`. `cargo test --workspace` builds the
-timing and check programs there too. The MP4 tests need the `mp4` feature (Setup, above).
+Run the tests of the crate you changed (`fsb_app`, `fsb_engine`, `fsb_save`, `fsb_pca`, `fsb_gpu`,
+`fsb_colormaps`). Run them all once, with `cargo test`, before a change goes into `main`: that
+builds and tests everything but `crates/devtools` (`cargo test --workspace` builds the timing
+and check programs there too). The rest is run only by a change that touches it: the MP4 tests
+(they need the `mp4` feature: Setup, above), the trainer's tests and the checks in `verify/`.
 
 Tests generate their own data. Four tests are marked `#[ignore]`: two that run the real
 Noise2Void trainer (`crates/engine/tests/n2v.rs`, with `STEM_N2V_TRAINER` naming the program),
@@ -92,36 +95,17 @@ read sample files kept outside the project.
 ## The dev build
 
 The program people download answers only these options (a folder or file,
-`--threads`, `--integrated`, `--software`, `--verbose`, `--help`, `--version`). The test and
-timing options below, and the code behind them, are in the dev build only:
+`--threads`, `--integrated`, `--software`, `--verbose`, `--help`, `--version`). The dev build
+adds a screenshot option and the options that set up the window for it:
 
 ```
 cargo build --release -p fsb_app --features dev
 ```
 
-`cargo run --release -p fsb_app --features dev -- <options>` builds and runs it in one step. Tests
-of the dev code run with `cargo test --workspace --features fsb_app/dev`. Without the feature, a
-test option stops the program with a message saying it needs the dev build. The release workflow
-checks that the dev build and `crates/devtools` still build.
-
-The dev code is in `app/src/dev/`, except the checks that read a part of the window's own state,
-which sit beside that part (`graph/scripts.rs`, `tools/measure_ui/scripts.rs`,
-`out/save_ui/scripts.rs`, `fourd/bench.rs`, and what `--screenshot` asks before it takes its
-picture: `spectrum_settled`, `fourd_settled`, `video_settled`), each behind one
-`#[cfg(feature = "dev")]` line. The
-rest of the window reaches it only through a few hooks, which `app/src/dev/off.rs` replaces with
-ones that do nothing in the program people download:
-- `App::dev`, which holds every test run's state;
-- `dev_input`, `dev_frame_start` and `dev_frame_end`, called once a frame;
-- `LayerPanel::note_rect`, where a control was drawn, for the scripted clicks (give a name made
-  from parts as `format_args!`, which then costs nothing);
-- `dev::trace`, the moments timed from a slider to the screen.
-
-A new test option adds to these rather than putting a `cfg` of its own in the window's code.
-
-Test and timing runs (`--screenshot`, `--bench`, `--save-to` and the like) ignore saved settings.
-On Windows the release build is a windowed program, which PowerShell doesn't wait for: scripts
-that use these options need `Start-Process -Wait`.
+The dev code is in `app/src/dev/`; `app/src/dev/off.rs` stands in for it without the feature.
+Without the feature, one of these options stops the program with a message saying it needs the
+dev build. A screenshot run ignores saved settings. On Windows the release build is a windowed
+program, which PowerShell doesn't wait for: scripts need `Start-Process -Wait`.
 
 | Option | What it does |
 |---|---|
@@ -129,7 +113,6 @@ that use these options need `Start-Process -Wait`.
 | `--recursive` | Include subfolders (same as the "Subfolders" tick box) |
 | `--list` | List view instead of the thumbnail grid |
 | `--graph` | Start in the Graph layout (browser folded, right column half the window, Filters on Graph) |
-| `--graph-demo NAME` | Put a fixed graph on the first image shown: `mix` (its first two channels into a Mix), `overlay` (its first channel twice into an Overlay, white and red), `bands` (the FFT filter's Low, Band and High, a Gaussian on High, all into a Mix that adds them as they are) or `branches` (a Gaussian, a Median and a Wiener filter, each off the channel) |
 | `--actual-pixels` | Start with one image pixel to one screen pixel instead of fitted |
 | `--column N` | The right column's width when the window opens, in points |
 | `--light` | Light theme |
@@ -139,48 +122,16 @@ that use these options need `Start-Process -Wait`.
 | `--columns 3` | Thumbnail columns in the grid, 1 to 4 |
 | `--size 1600x1000` | Window size |
 | `--cache DIR`, `--clear-cache` | Save thumbnails in this folder, and first delete the viewer's own thumbnails from it (other files are left alone). Without it they stay in memory unless saving is turned on in Settings |
-| `--uncached` | Read pixels with Windows' file cache bypassed, for timing (every format, TIFF included) |
 | `--offscreen` | Open the window off-screen without taking the focus, for scripted runs |
 | `--screenshot out.png` | Wait until the thumbnails on screen and the image are final, save the window as a PNG, quit. Final means nothing still being read or made: every frame of a selected series read and on the graphics card, the filters (on every frame of a series), the FFT and the profiles under it, the spectrum view, the 4D view; then 15 frames and 0.3 s more. After 60 s it is taken anyway, with a line saying what it was waiting for |
-| `--unpaced` | Draw frames as fast as they are made, not at the screen's rate (as with remote desktop disconnected), to check that a scripted run doesn't depend on it |
-| `--bench out.json` | Run the timing script, save the results, quit. Its jump to an image not read ahead first drops that image from memory and the graphics card, so it is read cold even in a short folder (from the file cache unless `--uncached`) |
-| `--scroll-speed N` | Scroll speed for `--bench`, in points per second (default 3000) |
 | `--layers a,b,c` | Start with these filters on the first image (`gaussian`, `median`, `local_wiener`, `nlm`, `patch_pca`, `noise2void`, `fft`, `fourier_noise`, `bragg`, `gpa`, `flatten`, `scanlines`, `mains`, `despike`, `clahe`, `sobel`, `entropy`, `channel_mix`, `mask`, `blend`, `crop`, `bin`, `rotate`) |
 | `--before` | Start on the Before side |
 | `--view NAME` | Start in this view of the comparison bar once a filter is selected, by its name (`before`, `residual`, `split_image`, `peaks`, `components`, `component_maps`...) |
-| `--measure-demo` | Put one of each measurement on the first image shown, for screenshots |
-| `--colour-demo` | Put a distance, an angle and a line profile on the first image shown, and two marks on its FFT, for screenshots |
-| `--bench-layers out.json` | Drag a slider on every filter and time each result to the screen (below, "Timing"), then test the Filters controls, the measuring tools, Patch-PCA's Peaks view, the Original row and Strain's spots on the FFT with scripted pointer input. Save the results, quit; ends with code 1 if a timing is missing or impossible |
-| `--bench-graph out.json` | Play the Graph face with scripted pointer and key events on a Gaussian, a Median and a Wiener filter off one channel, checking the graph after each move. Save the results, quit; ends with code 1 if a check fails. The checks, by area: **wiring** (a wire made, replaced, refused with its reason, dropped with Esc, picked up and moved or cut, removed with Delete or a right-click, a Mix's free dot and the order of its wires, a box deleted, each with Undo and Redo); **adding boxes** (the menu from right-click and from a wire let go on empty canvas, its search line, a box dropped into a wire); **several selected and copying** (Shift+click, Shift and a rectangle, moving and deleting together, Ctrl+C, Ctrl+V, Ctrl+D); **comparing two** (Ctrl+click, the bar, Divider, Add Compare, the Compare box); **opened boxes** (the arrow's steps, a slider on an opened box, the same in the list, a Mix's weights, Invert and histogram); **a second file** (a tile let go off and on the canvas); **Edit buttons** (Edit rectangle on a Crop) |
 | `--graph-window` | Start with the canvas in a window of its own (Windows only; with `--screenshot` it is drawn inside the main window) |
-| `--bench-video out.json` | Time a video with filters (use with `--select-name` and `--layers`), then play it comparing the lowest filter in Split FFT, save the results, quit |
-| `--bench-pca out.json` | Time Patch-PCA (use with `--layers patch_pca`), save the results, quit |
-| `--bench-busy out.json --busy-case name` | Make one drag, jump or click twice, once with nothing else going on (`quiet`) and once while other work is (`busy`), and save both with the time the other work took alone and with the drag (`load_s`). A case whose other work ends before the drag does says `load_too_short`; a file that is not there writes a line saying the case was skipped. The cases, each on the folder or file given: `slider_while_run` (Patch-PCA running under a Gaussian whose Sigma is dragged; use `--layers patch_pca,gaussian` on a large image, `STEM_BUSY_PATCH=n` sets Patch size to make the run longer), `slider_while_thumbs` (the same drag while a recursive folder's small pictures are made, with an empty `--cache`), `detector_while_reading` (a 4D file's detector dragged while its full-size copy is read), `detector_while_pca` (the same while 4D PCA runs), `two_runs` (Patch-PCA on two channels, the second started once the first is going, against one alone), `jump` (a jump to a file that is not read ahead), `click_with_canvas` (a click on another box of a twelve-box graph while its small pictures are made). Save the results, quit |
-| `--bench-4d out.json` | Open the 4D file given and time each tool from asking to the binned result and to the full-size one (once, when the scan is held whole): the summed image, a bright-field disc, a bright-field ring dragged 60 small steps, one a frame (how many moves were shown and the time from each to its image), a rectangle's sum, the centre of mass, PCA, NMF, SSB, then centring and binning 2 × 2. Save the results, quit. `STEM_4D_BIN=4` holds a small file binned 4 × 4, to test the full-size copy beside it |
-| `--check-4d out.json` | Open the 4D file given and play the 4D view with pointer and key events: the live detector set to BF, added as an image and undone, 4D filters in front of it and undone, a click and a rectangle on the scan image, a virtual detector added, BF, a drag of its ring, Undo and Redo, Sum and a rectangle drawn on the pattern, a Gaussian on top, then the other 4D boxes; each step's image is compared with the engine's own. Save the checks, quit (exit 1 if one fails). `STEM_4D_BIN=2` tests it on binned patterns |
-| `--check-spectrum out.json` | Open the spectrum file given (one with two spectrum images, such as dual EELS) and play the spectrum view with pointer and key events: pick EELS core-loss, add an energy window and drag it on the spectrum, Undo and Redo, resize it, pick EELS low-loss and add and drag its own window, go back to core-loss and find its window as left, Sum; each step's image is compared with the engine's own. Save the checks, quit (exit 1 if one fails) |
-| `--save-to FILE` | Save the image through the normal save code, then quit. The extension picks the format. Saves the filters' result, or with `--save-original` the original (`--save-all` for every channel) |
 
-## Timing
+## Checks and timings outside the viewer
 
-**From a slider to the screen.** `--bench-layers` drags the first slider of each filter for
-1.2 s (a new value every 16 ms, as a mouse moves it), then lets go on a value the drag never
-reached, with the results held forgotten, so the final result is worked out then. For each result
-it notes six moments (`app/src/dev/trace.rs`): T0 the slider moved or was let go, T1 the request
-went to the engine, T2 the engine published the result, T3 the window took it, T4 it was drawn
-(a preview when its texture is written; a full result when it is first drawn, after its copy to
-the graphics card, which is noted too), T5 the FFT pane showed its FFT. Each filter's
-`drag_<filter>.timing` gives the previews (`move_to_preview_drawn_ms`: T0 to T4) and the final
-result from letting go (`release_to_published_ms`, `_taken_ms`, `_on_card_ms`, `_drawn_ms`,
-`_fft_shown_ms`). The check waits for the final result and its FFT before the next filter. A
-filter without a slider is timed from adding it. Patch-PCA is run as its button runs it, timed
-to its first result and to its finished one. A filter that can't run (Noise2Void without a model,
-Strain without its spots) says why. These fail the check (`timing_problems`, exit code 1): a final
-result only from the cache, or one that only passed its input through (a slow layer that hasn't
-run); one drawn sooner after it was first asked for than it took to work out, or under 1 ms after
-letting go; moments out of order; an FFT pane that never showed it.
-
-The timing runs, and the checks of the engine on real files, are tools of one program,
+The checks of the engine on real files, and its timings, are tools of one program,
 `fsb_devtools`, whose first argument names the tool; each tool is a file in
 `crates/devtools/src/tools/` that says how to run it at the top. It is left out of `cargo build`
 and `cargo test`; build and run it with
@@ -193,7 +144,7 @@ Switches for comparing paths on one computer:
 |---|---|
 | `RAYON_NUM_THREADS=N` | Use N threads |
 | `STEM_NO_GPU=1` | 4D PCA and NMF on the processor, not the graphics card |
-| `STEM_4D_BIN=N` | Hold a 4D file binned at least N x N, with the full-size copy packed beside it (to test that on a small file; `--bench-4d` in "The dev build" above) |
+| `STEM_4D_BIN=N` | Hold a 4D file binned at least N x N, with the full-size copy packed beside it (to test that on a small file) |
 | `STEM_FFT_THREADS=N` | FFTs on at most N threads (8 by default; `fft_speed`) |
 | `N2V_FLOAT32=1` | Noise2Void in float32, not bfloat16 |
 | `FOURD_HANDLES=1` | 4D files read through file handles, as from a share (`fourd_check`) |

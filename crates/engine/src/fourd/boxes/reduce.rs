@@ -289,7 +289,6 @@ impl FourDReduce {
             let part = Part { rect: [0, 0, info.w, info.h], step: (info.w / w.max(1)).max(1) };
             Data::Image(Image { data: r.patterns.concat().into(), w, h, frames: r.patterns.len(), part, info: Arc::new(info), values: self.pattern_values() })
         });
-        let mut t = std::time::Instant::now();
         let picked = Self::rebuild(v).map(|(remove, t)| (remove, t.iter().map(|c| c - 1).filter(|&c| c < k).collect::<Vec<usize>>())).filter(|(_, t)| !t.is_empty());
         let rebuilt = match (want(2), picked) {
             (false, _) => None,
@@ -310,9 +309,6 @@ impl FourDReduce {
                 Some(Data::FourD(Scan { held, full: None, left_out_full: None, ..scan.clone() }))
             }
         };
-        if want(2) && Self::rebuild(v).is_some() {
-            reduce::lap("rebuilt scan", &mut t);
-        }
         Ok(vec![maps, patterns, rebuilt])
     }
 }

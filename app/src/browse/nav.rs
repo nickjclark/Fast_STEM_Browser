@@ -14,7 +14,6 @@ use eframe::egui::{self, Color32, Key, Modifiers, PointerButton, Rect, RichText,
 
 use super::{Browser, Event, Events};
 use crate::args::Args;
-use crate::dev::Dev;
 use crate::strip_unc;
 use crate::style::Pal;
 
@@ -382,7 +381,7 @@ impl Browser {
     }
 
     /// A folder's listing has arrived. `args` holds the file to select in the first one opened.
-    pub(super) fn on_opened(&mut self, dir: PathBuf, l: Listing, ms: f64, file: Option<PathBuf>, args: &mut Args, dev: &mut Dev) -> Events {
+    pub(super) fn on_opened(&mut self, dir: PathBuf, l: Listing, ms: f64, file: Option<PathBuf>, args: &mut Args) -> Events {
         let mut ev = Events::default();
         self.loading = false;
         self.list_error = None;
@@ -421,7 +420,6 @@ impl Browser {
             self.scroll_sel_later = false;
         }
         self.sel_dir = keep_dir;
-        dev.listed(ms);
         ev
     }
 

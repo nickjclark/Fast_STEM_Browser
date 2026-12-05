@@ -1144,18 +1144,6 @@ impl LayerPanel {
         }
         self.link.dirty = true;
     }
-
-    /// Removes every row of a channel's list. Only the scripted checks do, so far.
-    #[cfg_attr(not(any(test, feature = "dev")), allow(dead_code))]
-    pub(crate) fn clear_rows(&mut self, k: (u64, usize)) {
-        self.change_list(k, |r, channel, _| {
-            let Some(end) = r.end_of(channel) else { return };
-            for row in r.graph().route(end).rows {
-                r.remove(row.node);
-            }
-            r.set_end(channel.clone(), channel.clone());
-        });
-    }
 }
 
 #[cfg(test)]

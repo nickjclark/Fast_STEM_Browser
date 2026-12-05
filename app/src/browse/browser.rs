@@ -2,7 +2,6 @@
 
 use std::path::PathBuf;
 use crate::*;
-use crate::dev::Dev;
 use super::{Browser, Event, Events, meta_filter, nav};
 
 /// The most thumbnail columns the browser offers.
@@ -33,7 +32,6 @@ const DRAG_START: f32 = 8.0;
 /// A file's tile or row: what dragging it and its right-click menu say. The tile follows the
 /// pointer while it is dragged.
 fn tile_gestures(ui: &egui::Ui, resp: &egui::Response, e: &Entry, clicks: &mut Clicks, p: &crate::style::Pal) {
-    crate::dev::note_rect(format_args!("tile:{}", e.key), resp.rect);
     let id = egui::Id::NULL.with("tile_drag_on");
     let pointer = ui.input(|i| (i.pointer.press_origin(), i.pointer.latest_pos()));
     if resp.dragged_by(egui::PointerButton::Primary) {
@@ -151,7 +149,7 @@ impl Sort {
 
 impl Browser {
     /// The browser's panel: the folder bar, the filters, then the grid or the list.
-    pub(crate) fn side_bar(&mut self, ui: &mut egui::Ui, p: Pal, dev: &mut Dev, graphs: &HashSet<u64>) -> Events {
+    pub(crate) fn side_bar(&mut self, ui: &mut egui::Ui, p: Pal, graphs: &HashSet<u64>) -> Events {
         let mut ev = Events::default();
         ui.horizontal(|ui| {
             ev.add(self.nav_buttons(ui));
@@ -205,7 +203,7 @@ impl Browser {
         }
         ui.add_space(2.0);
         if !self.list_message(ui, p) {
-            ev.add(if self.grid { self.grid_view(ui, p, dev, graphs) } else { self.list_view(ui, p, dev, graphs) });
+            ev.add(if self.grid { self.grid_view(ui, p, graphs) } else { self.list_view(ui, p, graphs) });
         }
         ev
     }
@@ -214,7 +212,7 @@ impl Browser {
     fn meta_menu(&mut self, ui: &mut egui::Ui) {
         let label = self.meta_want.as_ref().map_or_else(|| "All".to_string(), meta_filter::want_text);
         let mut pick: Option<Option<meta_filter::Want>> = None;
-        let r = ui.menu_button(label, |ui| {
+        ui.menu_button(label, |ui| {
             // Only while the menu is open: every file's key, a set of thousands in a big folder.
             let keys: HashSet<u64> = self.files.iter().map(|e| e.key).collect();
             if ui.selectable_label(self.meta_want.is_none(), "All").clicked() {
@@ -236,7 +234,6 @@ impl Browser {
                 });
             }
         });
-        crate::dev::note_rect("meta_filter", r.response.rect);
         if let Some(w) = pick {
             self.meta_want = w;
             self.reorder_keeping_selection();
@@ -253,7 +250,7 @@ impl Browser {
     /// The scroll area of the grid or the list, whose rows are `rh` apart, moved where it was
     /// asked to go: a jump, the next step of a glide, the selected file's row `sel_row`, or a place
     /// kept from before. Also the offset a glide asked for, to tell when it can go no further.
-    fn rows_scroll(&mut self, ui: &egui::Ui, id: &str, rh: f32, sel_row: Option<usize>, dev: &Dev) -> (egui::ScrollArea, Option<f32>) {
+    fn rows_scroll(&mut self, ui: &egui::Ui, id: &str, rh: f32, sel_row: Option<usize>) -> (egui::ScrollArea, Option<f32>) {
         let mut sa = egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, false]);
         let mut asked = None;
         if ui.rect_contains_pointer(ui.max_rect()) && ui.input(|i| i.smooth_scroll_delta.y != 0.0) {
@@ -280,15 +277,12 @@ impl Browser {
         if let Some(y) = self.restore_scroll.take() {
             sa = sa.vertical_scroll_offset(y);
         }
-        if let Some(y) = dev.scroll_to() {
-            sa = sa.vertical_scroll_offset(y);
-        }
         (sa, asked)
     }
 
     /// After the grid or the list is drawn: where it is scrolled to, which files are on show
     /// (`out` holds their positions and the rows), and what was clicked.
-    fn rows_shown(&mut self, ctx: &egui::Context, out: egui::scroll_area::ScrollAreaOutput<(std::ops::Range<usize>, std::ops::Range<usize>)>, asked: Option<f32>, dirs: Vec<PathBuf>, clicks: Clicks, dev: &mut Dev) -> Events {
+    fn rows_shown(&mut self, ctx: &egui::Context, out: egui::scroll_area::ScrollAreaOutput<(std::ops::Range<usize>, std::ops::Range<usize>)>, asked: Option<f32>, dirs: Vec<PathBuf>, clicks: Clicks) -> Events {
         self.dirs = dirs;
         self.visible = out.inner.0;
         self.view_rows = out.inner.1;
@@ -298,7 +292,6 @@ impl Browser {
             // The list can't scroll that far: stop rather than keep trying.
             self.glide_to = None;
         }
-        dev.scrolled((out.content_size.y - out.inner_rect.height()).max(0.0), out.state.clamped_offset().y);
         let mut ev = Events::default();
         if let Some(t) = clicks.tick {
             self.toggle_tick(t);
@@ -325,7 +318,7 @@ impl Browser {
         ev
     }
 
-    fn grid_view(&mut self, ui: &mut egui::Ui, p: Pal, dev: &mut Dev, graphs: &HashSet<u64>) -> Events {
+    fn grid_view(&mut self, ui: &mut egui::Ui, p: Pal, graphs: &HashSet<u64>) -> Events {
         let gap = 6.0;
         let w = ui.available_width();
         let cols = self.grid_cols.clamp(1, MAX_COLUMNS);
@@ -340,7 +333,7 @@ impl Browser {
         // Row pitch = row height + item spacing; set the spacing before the scroll area so its
         // arithmetic (visible rows, offsets) matches what is drawn.
         ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
-        let (sa, asked) = self.rows_scroll(ui, "grid", rh, self.sel.map(|s| extra + s / cols), dev);
+        let (sa, asked) = self.rows_scroll(ui, "grid", rh, self.sel.map(|s| extra + s / cols));
         let mut clicks = Clicks::default();
         let out = sa.show_rows(ui, rh - gap, rows, |ui, range| {
             ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
@@ -441,14 +434,14 @@ impl Browser {
             }
             (start..end, range)
         });
-        self.rows_shown(ui.ctx(), out, asked, dirs, clicks, dev)
+        self.rows_shown(ui.ctx(), out, asked, dirs, clicks)
     }
 
-    fn list_view(&mut self, ui: &mut egui::Ui, p: Pal, dev: &mut Dev, graphs: &HashSet<u64>) -> Events {
+    fn list_view(&mut self, ui: &mut egui::Ui, p: Pal, graphs: &HashSet<u64>) -> Events {
         let rh = 34.0;
         let dirs = std::mem::take(&mut self.dirs);
         let extra = dirs.len();
-        let (sa, asked) = self.rows_scroll(ui, "list", rh, self.sel.map(|s| extra + s), dev);
+        let (sa, asked) = self.rows_scroll(ui, "list", rh, self.sel.map(|s| extra + s));
         self.cols = 1;
         let mut clicks = Clicks::default();
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -522,6 +515,6 @@ impl Browser {
             let files = range.start.saturating_sub(extra)..range.end.saturating_sub(extra).min(self.order.len());
             (files, range)
         });
-        self.rows_shown(ui.ctx(), out, asked, dirs, clicks, dev)
+        self.rows_shown(ui.ctx(), out, asked, dirs, clicks)
     }
 }

@@ -311,7 +311,7 @@ pub(crate) fn strip_offset(kept: usize, count: usize, tile: f32, width: f32) -> 
 /// between kept and left out stays in view. Drag on the plot to move the handle; click a bar to
 /// show that component; click a component to keep up to it, right-click to leave it out.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn component_bar(ui: &mut egui::Ui, p: &Pal, scree: &[f64], kept: usize, suggested: usize, g: Option<&TileGroup>, tex: &[egui::TextureHandle], rects: &mut Vec<(String, Rect)>) -> BarOut {
+pub(crate) fn component_bar(ui: &mut egui::Ui, p: &Pal, scree: &[f64], kept: usize, suggested: usize, g: Option<&TileGroup>, tex: &[egui::TextureHandle]) -> BarOut {
     let mut out = BarOut::default();
     let n = scree.len();
     if n == 0 {
@@ -320,7 +320,6 @@ pub(crate) fn component_bar(ui: &mut egui::Ui, p: &Pal, scree: &[f64], kept: usi
     ui.horizontal_top(|ui| {
         // The plot, with its handle.
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(BAR_HEIGHT * PLOT_ASPECT, BAR_HEIGHT), Sense::click_and_drag());
-        rects.push(("component_plot".into(), rect));
         let area = rect.shrink2(Vec2::new(4.0, 6.0));
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 3.0, p.bgv);
@@ -372,7 +371,6 @@ pub(crate) fn component_bar(ui: &mut egui::Ui, p: &Pal, scree: &[f64], kept: usi
         ui.add_space(10.0);
         let width = ui.available_width().max(120.0);
         let (strip, _) = ui.allocate_exact_size(Vec2::new(width, BAR_HEIGHT), Sense::hover());
-        rects.push(("component_strip".into(), strip));
         let side = BAR_HEIGHT - TILE_LABEL - 4.0;
         let target = strip_offset(shown, g.tiles.len(), side, width);
         let offset = ui.ctx().animate_value_with_time(ui.make_persistent_id("component strip"), target, 0.12);

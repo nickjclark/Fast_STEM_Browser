@@ -569,11 +569,6 @@ fn let_go(hand: &Hand, aim: Option<&Aim>, placed: &[Placed], inside: bool, graph
 }
 
 impl Canvas {
-    /// The Add menu is open (for the scripted checks).
-    #[cfg(feature = "dev")]
-    pub(crate) fn menu_open(&self) -> bool {
-        self.menu.is_some()
-    }
     /// The search line of the strip's Add menu, taken while the caller draws the menu; put back
     /// with `put_strip`.
     pub(crate) fn take_strip(&mut self) -> AddMenu {
@@ -588,11 +583,6 @@ impl Canvas {
     }
     pub(crate) fn put_menu(&mut self, menu: AddMenu) {
         self.menu = Some(menu);
-    }
-    /// The wire a box being dragged would go in (for the scripted checks).
-    #[cfg(feature = "dev")]
-    pub(crate) fn drop_target(&self) -> Option<(InRef, usize)> {
-        self.drop_on
     }
 
     /// Whether the point (on screen) is over the canvas as it was drawn in the last frame or this one.
@@ -638,17 +628,7 @@ impl Canvas {
         self.hand.is_some()
     }
 
-    /// Why the wire in hand would be refused, as drawn beside the pointer (for the scripted checks).
-    #[cfg(feature = "dev")]
-    pub(crate) fn reason(&self) -> Option<&str> {
-        self.reason.as_deref()
-    }
 
-    /// The scale and the place of a file's view (for the scripted checks).
-    #[cfg(feature = "dev")]
-    pub(crate) fn view_of(&self, file: u64) -> Option<[f32; 3]> {
-        self.views.get(&file).map(|v| [v.to_global.scaling, v.to_global.translation.x, v.to_global.translation.y])
-    }
 
     /// The file whose filters came to another file by Keep filters shows them where they were.
     pub(crate) fn carry_view(&mut self, from: u64, to: u64) {
@@ -679,11 +659,6 @@ impl Canvas {
         self.views.get(&file).map_or_else(HashMap::new, |v| v.heights.clone())
     }
 
-    /// A small picture of this output is held.
-    #[cfg(feature = "dev")]
-    pub(crate) fn has_small(&self, out: &OutRef) -> bool {
-        self.small.contains_key(out)
-    }
 
     /// Takes in small pictures made for this file. One whose name is the one already held is not
     /// made into a texture again; those of another file are dropped.
@@ -773,22 +748,17 @@ impl Canvas {
         ui.painter().rect_filled(area, 0.0, p.bgv);
         ui.painter().rect_filled(strip, 0.0, p.bg3);
         ui.painter().line_segment([strip.left_bottom(), strip.right_bottom()], Stroke::new(1.0, p.line));
-        crate::dev::note_rect("canvas", area);
         self.seen = Some((area, super::frame_nr(ui.ctx())));
 
         let mut strip_ui = ui.new_child(egui::UiBuilder::new().max_rect(strip.shrink2(vec2(6.0, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
         let add = strip_ui.small_button("Add");
-        crate::dev::note_rect("canvas_add", add.rect);
         let tidy = strip_ui.small_button("Tidy");
-        crate::dev::note_rect("canvas_tidy", tidy.rect);
         let fit = strip_ui.small_button("Fit");
-        crate::dev::note_rect("canvas_fit", fit.rect);
         if tidy.clicked() {
             events.push(CanvasEvent::Tidy);
         }
         if let Some(open) = input.window {
             let window = strip_ui.small_button(if open { "Dock" } else { "Window" });
-            crate::dev::note_rect("canvas_window", window.rect);
             if window.clicked() {
                 events.push(CanvasEvent::Window);
             }
@@ -976,14 +946,6 @@ impl Canvas {
             let (colour, width) = if w.dead { (p.warn, 2.0) } else { (p.kind(w.kind), 2.0) };
             let (colour, width) = if selected || target == Some(i) { (p.text, 3.5) } else if hovered == Some(i) { (colour, 4.0) } else { (colour, if lit { width + 1.0 } else { width }) };
             draw_wire(&painter, w.a, w.b, Stroke::new(width, colour), w.dead);
-            // Where a scripted check can click it: the point of it furthest from every box.
-            #[cfg(feature = "dev")]
-            {
-                let c = curve(w.a, w.b);
-                let clear = |q: &Pos2| placed.iter().map(|b| b.rect.distance_to_pos(*q)).fold(f32::INFINITY, f32::min);
-                let free = (1..10).map(|k| curve_at(&c, k as f32 / 10.0)).filter(|q| viewport.shrink(8.0).contains(*q)).max_by(|a, b| clear(a).total_cmp(&clear(b)));
-                crate::dev::note_rect(format_args!("wire:{}:{}:{}", w.to.node.0, w.to.input, w.place), Rect::from_center_size(to_global * free.unwrap_or(w.a), vec2(2.0, 2.0)));
-            }
         }
 
         // The boxes' pictures made into textures, for those in view.
@@ -1129,8 +1091,6 @@ impl Canvas {
         let p = *input.pal;
         let (n, r) = (b.node, b.rect);
         let id = n.id;
-        let screen = |q: Rect| to_global * q;
-        crate::dev::note_rect(format_args!("box:{}", id.0), screen(r));
         let title = Rect::from_min_size(r.min, vec2(BOX_W, TITLE_H));
         let round = 5;
         let selected = input.selected.contains(&id);
@@ -1164,7 +1124,6 @@ impl Canvas {
         // The arrow that steps a box between its title only and its picture.
         let arrow = Rect::from_center_size(pos2(r.left() + 13.0, title.center().y), vec2(20.0, 20.0));
         let step = cui.interact(arrow, base.with(("size", id.0)), Sense::click());
-        crate::dev::note_rect(format_args!("arrow:{}", id.0), screen(arrow));
         // Title only, then with its picture, then opened out with its settings (the file's box has none).
         let most = if matches!(n.what, What::File(_)) { 1 } else { OPEN };
         if step.clicked() {
@@ -1294,14 +1253,6 @@ impl Canvas {
             let (to, at) = (b.in_ref(row), b.input_at(row));
             let in_hand = matches!(&self.hand, Some(Hand::Held { was, place, .. }) if *was == to && *place == slot.place);
             let wired = slot.wired && !in_hand;
-            let screen_dot = screen(Rect::from_center_size(at, vec2(18.0, 18.0)));
-            crate::dev::note_rect(format_args!("in:{}:{}:{}", id.0, port.key, slot.place), screen_dot);
-            if slot.place == 0 {
-                crate::dev::note_rect(format_args!("in:{}:{}", id.0, port.key), screen_dot);
-            }
-            if !slot.wired {
-                crate::dev::note_rect(format_args!("free:{}:{}", id.0, port.key), screen_dot);
-            }
             // The dot and the name beside it; on a box showing its title only, just the dot, so that the
             // title can still be dragged and its arrow clicked.
             let hit = if b.size == 0 { Rect::from_min_max(pos2(at.x - 9.0, at.y - 9.0), pos2(at.x + 3.0, at.y + 9.0)) } else { Rect::from_min_max(pos2(at.x - 10.0, at.y - ROW_H * 0.5), pos2(at.x + BOX_W * 0.45, at.y + ROW_H * 0.5)) };
@@ -1330,7 +1281,6 @@ impl Canvas {
         for (row, (out, def, shape)) in b.outputs.iter().map(|o| (&o.0, &o.1, &o.2)).enumerate().take(shown_rows(b.outputs.len())) {
             let at = b.output_at(row);
             let hit = if b.size == 0 { Rect::from_center_size(at, vec2(18.0, 18.0)) } else { Rect::from_min_max(pos2(at.x - BOX_W * 0.5, at.y - ROW_H * 0.5), pos2(at.x + 10.0, at.y + ROW_H * 0.5)) };
-            crate::dev::note_rect(format_args!("out:{}:{}", id.0, out.output), screen(hit));
             let resp = cui.interact(hit, base.with(("out", id.0, row)), Sense::click_and_drag());
             if resp.clicked() {
                 let keys = cui.input(|i| i.modifiers);

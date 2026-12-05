@@ -17,8 +17,6 @@ use crate::out::pane_export::{self, Panel, Wanted};
 use crate::out::glue::{Colour, ExportSource};
 
 // `--save-to` (dev build).
-#[cfg(feature = "dev")]
-pub(crate) mod scripts;
 
 /// What the options window is about to do.
 struct Dialog {
@@ -474,17 +472,7 @@ impl SavePanel {
         self.start_task(ctx, rs, label);
     }
 
-    /// A save is under way.
-    #[cfg(feature = "dev")]
-    pub(crate) fn running(&self) -> bool {
-        self.task.is_some()
-    }
 
-    /// The program quits when the save that is about to start ends.
-    #[cfg(feature = "dev")]
-    pub(crate) fn quit_after(&mut self) {
-        self.quit_after = true;
-    }
 
     /// Once a frame: follow the dialog and the save. What it needs of the window comes back as
     /// events.

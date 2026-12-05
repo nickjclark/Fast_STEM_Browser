@@ -20,7 +20,7 @@ mod colours;
 mod column;
 mod commands;
 mod components;
-// The test and timing runs (the `dev` feature); in the program people download, the same hooks
+// The screenshot (the `dev` feature); in the program people download, the same hooks
 // doing nothing.
 #[cfg(feature = "dev")]
 mod dev;
@@ -66,18 +66,6 @@ const THUMB: usize = 256;
 
 // ---------------------------------------------------------------- app state
 
-/// Read by the dev build's benchmark (`--bench`).
-#[derive(Clone, Copy, Debug)]
-#[cfg_attr(not(feature = "dev"), allow(dead_code))]
-struct Switch {
-    ms: f64,
-    preloaded: bool,
-    read_ms: f64,
-    upload_ms: f64,
-    w: usize,
-    h: usize,
-}
-
 struct App {
     pal: Pal,
     args: Args,
@@ -98,7 +86,6 @@ struct App {
     pending: Option<(u64, usize, Instant, bool)>,
     /// Frames drawn with the image of `pending` shown: its timing is dropped after a few.
     pending_frames: u32,
-    last_switch: Option<Switch>,
     fft: picture::fft_pane::FftPane,
     /// Spots marked on the FFT, per image.
     marks: tools::marks::Spots,
@@ -133,7 +120,8 @@ struct App {
     /// Frame timing for the status line and the dev build's runs.
     timing: Timing,
 
-    /// The dev build's test and timing runs (`dev/`); nothing in the program people download.
+    /// The dev build's screenshot (`dev/`); nothing in the program people download.
+    #[cfg(feature = "dev")]
     dev: dev::Dev,
     /// The window's title as last set: the selected file's name, then the program's.
     title: String,
@@ -216,7 +204,6 @@ impl App {
             shown: None,
             pending: None,
             pending_frames: 0,
-            last_switch: None,
             fft: picture::fft_pane::FftPane::new(&ctx_for_fft, Some(fsb_engine::lanes::cores())),
             marks: tools::marks::Spots::new(),
             measure: Default::default(),
@@ -236,6 +223,7 @@ impl App {
             info: Default::default(),
             help: Default::default(),
             timing: Timing { t_main, t_window_gpu_ms: 0.0, frames: 0, first_ui_ms: None, first_frame_ms: None, last_frame: None, frame_ms: VecDeque::new(), ui_ms: VecDeque::new(), parts: [0.0; 5] },
+            #[cfg(feature = "dev")]
             dev: dev::Dev::new(&args.dev),
             title: String::new(),
             frames_played: 0,
@@ -374,7 +362,7 @@ impl App {
     /// The browser's panel.
     pub(crate) fn side_bar(&mut self, ui: &mut egui::Ui) {
         let graphs = self.layers.graph_files();
-        let ev = self.browser.side_bar(ui, self.pal, &mut self.dev, &graphs);
+        let ev = self.browser.side_bar(ui, self.pal, &graphs);
         self.browser_events(ev);
     }
 
@@ -405,7 +393,7 @@ impl App {
     /// is timed.
     fn poll_background(&mut self) {
         // Folder listings, each one's events done before the next is taken.
-        while let Some(ev) = self.browser.take_listing(&mut self.args, &mut self.dev) {
+        while let Some(ev) = self.browser.take_listing(&mut self.args) {
             self.browser_events(ev);
         }
         let t0 = self.browser.take_thumbnails();
@@ -455,16 +443,12 @@ impl App {
         }
     }
 
-    /// Image switch timing: from the key press to the frame that drew the new image.
+    /// The image switched to is on screen: nothing is pending any more.
     fn time_switch(&mut self) {
-        if let Some((k, ch, t0, pre)) = self.pending {
+        if let Some((k, ch, t0, _)) = self.pending {
             let up = *self.pic.uploaded.lock().unwrap();
-            if let Some((uk, uch, tu, ums)) = up {
+            if let Some((uk, uch, tu, _)) = up {
                 if uk == k && uch == ch && tu >= t0 {
-                    let s = self.shown.as_ref().unwrap();
-                    let sw = Switch { ms: (tu - t0).as_secs_f64() * 1e3, preloaded: pre, read_ms: s.read_ms, upload_ms: ums, w: s.meta.w, h: s.meta.h };
-                    self.last_switch = Some(sw);
-                    self.dev.switched(sw);
                     self.pending = None;
                 }
             }
@@ -472,8 +456,6 @@ impl App {
             if self.pending.is_some() {
                 if let Some(s) = &self.shown {
                     if s.key == k && s.channel == ch && up.is_some_and(|u| u.0 == k && u.1 == ch && u.2 < t0) {
-                        let sw = Switch { ms: 0.0, preloaded: true, read_ms: s.read_ms, upload_ms: 0.0, w: s.meta.w, h: s.meta.h };
-                        self.last_switch = Some(sw);
                         self.pending = None;
                     }
                 }
@@ -700,7 +682,7 @@ impl App {
                     self.item(ui, C::LayoutGraphWindow);
                 }
             });
-            let filters = ui.menu_button("Filters", |ui| {
+            ui.menu_button("Filters", |ui| {
                 self.filter_list(ui);
                 ui.separator();
                 self.item(ui, C::KeepLayers);
@@ -723,7 +705,6 @@ impl App {
                     });
                 }
             });
-            self.layers.note_rect("filters_menu", filters.response.rect);
             ui.menu_button("Help", |ui| {
                 self.item(ui, C::KeyboardShortcuts);
                 self.item(ui, C::CopyDiagnostics);
@@ -827,7 +808,6 @@ impl eframe::App for App {
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
         // The scripted runs and the colour picker's keys belong to the main window only.
         if raw.viewport_id == egui::ViewportId::ROOT {
-            self.dev_input(raw);
             self.pic.picker.take_keys(raw);
         }
     }
@@ -855,7 +835,6 @@ impl eframe::App for App {
         self.timing.last_frame = Some(t_ui);
         self.timing.frames += 1;
 
-        self.dev_frame_start(&ctx);
         self.advance_play(&ctx);
         let mut parts = [0f64; 5];
         let mut lap = Instant::now();
@@ -1034,7 +1013,6 @@ fn main() -> eframe::Result {
     if args.offscreen {
         opts.viewport = opts.viewport.with_position([-4000.0, -3000.0]).with_active(false);
     }
-    dev::window_options(&args.dev, &mut opts);
     eframe::run_native(
         identity::NAME,
         opts,

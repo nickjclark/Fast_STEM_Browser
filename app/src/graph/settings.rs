@@ -88,12 +88,7 @@ impl LayerPanel {
         let h = if show == Show::Bar { 124.0 } else { 84.0 };
         let Some(src) = self.source.clone() else { return Touched::default() };
         let profile = if self.source_stale { self.last_profile() } else { self.profile_for(&src, id) };
-        let named = self.pick.selected == Some(id);
-        response_plot(ui, &env.pal, &plot, profile.as_deref(), id, info, defs, vals, h, &mut |pi, hit| {
-            if named {
-                self.note_rect(format_args!("cut{pi}"), hit)
-            }
-        })
+        response_plot(ui, &env.pal, &plot, profile.as_deref(), id, info, defs, vals, h)
     }
 
     /// The settings `show` asks for, each drawn by its kind. `showing`: which settings show now.
@@ -105,7 +100,6 @@ impl LayerPanel {
         let bar = show == Show::Bar;
         let pairs = filter.range_pairs();
         // The scripted checks find the selected layer's controls by name.
-        let named = self.pick.selected == Some(id);
         for (pi, d) in defs.iter().enumerate() {
             let wanted = match show {
                 Show::All => true,
@@ -127,11 +121,7 @@ impl LayerPanel {
             }
             if let Some(&(a, b)) = pairs.iter().find(|&&(a, b)| a == pi && showing[b]) {
                 t |= in_cell(ui, bar, |ui| {
-                    range_control(ui, &p, id, info, defs, vals, a, b, &mut |r| {
-                        if named {
-                            self.note_rect(format_args!("range{a}"), r)
-                        }
-                    })
+                    range_control(ui, &p, id, info, defs, vals, a, b)
                 });
                 continue;
             }
@@ -177,12 +167,8 @@ impl LayerPanel {
     /// follows it.
     fn slider_drawn(&mut self, env: &Around, ui: &egui::Ui, r: &egui::Response, id: u64, filter: &Arc<dyn Filter>, pi: usize) {
         // On a box of the canvas the slider is in the canvas's own layer: the arrow keys stay with the list's.
-        match ui.ctx().layer_transform_to_global(ui.layer_id()) {
-            Some(to_global) => self.note_rect(format_args!("box_slider:{id}:{pi}"), to_global * r.rect),
-            None => self.slider_for_arrows(env, ui, r.rect, id, pi),
-        }
-        if self.pick.selected == Some(id) {
-            self.note_rect(format_args!("slider{pi}"), r.rect);
+        if ui.ctx().layer_transform_to_global(ui.layer_id()).is_none() {
+            self.slider_for_arrows(env, ui, r.rect, id, pi);
         }
         self.open_followed_view(id, filter, pi, r);
     }

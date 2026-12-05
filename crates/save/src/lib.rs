@@ -14,7 +14,6 @@
 
 pub mod csv;
 pub mod error;
-pub mod font;
 pub mod hdf5;
 pub mod job;
 pub mod meta;

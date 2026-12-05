@@ -27,8 +27,8 @@ The folder at the end is optional: it is where the viewer starts.
 
 On Windows the release build opens no command window. Started from a terminal, it prints its
 messages there (`--help`, `--version`, `--verbose`). PowerShell doesn't wait for a windowed program,
-so scripts that use the dev build's test options (`--bench`, `--screenshot`...; see "The dev build"
-in `CONTRIBUTING.md`) need `Start-Process -Wait`.
+so scripts that use the dev build's `--screenshot` (see "The dev build" in `CONTRIBUTING.md`) need
+`Start-Process -Wait`.
 
 ## MP4 export (x264)
 

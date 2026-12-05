@@ -53,7 +53,6 @@ impl LayerPanel {
                     if list.clicked() {
                         self.pick.graph_face = false;
                     }
-                    self.note_rect("graph_switch", list.rect);
                 });
             });
         }
@@ -188,7 +187,6 @@ impl LayerPanel {
                 // A filter added from a view of its own opens that view, as in the tools bar
                 // (Noise2Void, trained there: added here it had no model and failed).
                 let item = ui.add_enabled(f.available(&src.info), egui::Button::new(add_label(f.as_ref())));
-                self.note_rect(format_args!("add_{}", f.id()), item.rect);
                 if item.clicked() {
                     match filter_ui::of(f.as_ref()).filter(|x| x.open_view.is_some() && f.added_from_view()).map(|x| x.id) {
                         Some(id) => view = Some(id),
@@ -212,7 +210,6 @@ impl LayerPanel {
             ui.label(RichText::new(group).size(11.0).color(p.text3));
             for d in others.iter().filter(|d| d.group() == group) {
                 let item = ui.add(egui::Button::new(d.name()));
-                self.note_rect(format_args!("add_{}", d.id()), item.rect);
                 if item.clicked() {
                     add_box = Some(d.clone());
                     ui.close();

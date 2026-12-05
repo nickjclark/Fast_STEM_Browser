@@ -95,16 +95,13 @@ impl LayerPanel {
 
     /// Rebuild, Keep or Remove, and what is ticked, for a box that finds components. Rebuild is
     /// on or off; with it on the rebuilt data follows the ticks.
-    fn rebuild_controls(&mut self, ui: &mut egui::Ui, p: &Pal, id: u64, def: &Arc<dyn BoxDef>, vals: &mut Params) -> Touched {
+    fn rebuild_controls(&mut self, ui: &mut egui::Ui, p: &Pal, def: &Arc<dyn BoxDef>, vals: &mut Params) -> Touched {
         let mut t = Touched::default();
         let Some((on_at, way_at, list_at, old_at)) = def.rebuild_settings().filter(|s| vals.len() > s.0.max(s.1).max(s.2).max(s.3)) else { return t };
         let ticked = ticked_list(&vals[list_at]);
         let (on, remove) = (vals[on_at].choice() & 1 == 1, vals[way_at].choice() == 1);
-        let to_global = ui.ctx().layer_transform_to_global(ui.layer_id());
-        let place = |r: egui::Rect| to_global.map_or(r, |g| g * r);
         ui.horizontal(|ui| {
             let b = ui.add_enabled(!ticked.is_empty(), egui::Button::new("Rebuild").selected(on && !ticked.is_empty()).small());
-            self.note_rect(format_args!("box_rebuild:{id}"), place(b.rect));
             if b.clicked() {
                 vals[on_at] = Value::Choice(!on as usize);
                 vals[old_at] = Value::Choice(0);
@@ -112,7 +109,6 @@ impl LayerPanel {
             }
             for (k, name) in fsb_engine::fourd::boxes::WAYS.iter().enumerate() {
                 let w = ui.selectable_label(remove == (k == 1), RichText::new(*name).size(11.5));
-                self.note_rect(format_args!("box_way:{id}:{k}"), place(w.rect));
                 if w.clicked() && remove != (k == 1) {
                     vals[way_at] = Value::Choice(k);
                     vals[old_at] = Value::Choice(0);
@@ -211,8 +207,6 @@ impl LayerPanel {
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
                 } else {
                     let run = ui.small_button("Run");
-                    let to_global = ui.ctx().layer_transform_to_global(ui.layer_id());
-                    self.note_rect(format_args!("box_run:{id}"), to_global.map_or(run.rect, |t| t * run.rect));
                     if run.clicked() {
                         self.runs.box_run.insert(node);
                     }
@@ -230,11 +224,9 @@ impl LayerPanel {
             }
             _ => {}
         }
-        t |= self.rebuild_controls(ui, p, id, def, vals);
+        t |= self.rebuild_controls(ui, p, def, vals);
         if let Some((setting, label)) = def.button() {
             let button = ui.small_button(label);
-            let to_global = ui.ctx().layer_transform_to_global(ui.layer_id());
-            self.note_rect(format_args!("box_button:{id}"), to_global.map_or(button.rect, |t| t * button.rect));
             if setting < vals.len() && button.clicked() {
                 let n = presses(&vals[setting]) + 1;
                 vals[setting] = Value::Weights(vec![n as f64]);

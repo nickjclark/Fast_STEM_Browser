@@ -48,7 +48,6 @@ impl FourDUi {
         ui.horizontal(|ui| {
             for (i, name) in VirtualDetector::DETECTORS.iter().enumerate().take(5) {
                 let b = ui.selectable_label(choice == i && self.tool.is_none(), *name);
-                env.layers.note_rect(format_args!("4d_det_{name}"), b.rect);
                 if b.clicked() {
                     set = Some(i);
                 }
@@ -80,7 +79,6 @@ impl FourDUi {
         if live {
             ui.add_space(4.0);
             let b = ui.button("Add as image").on_hover_text("This detector's image as a row of the Filters list");
-            env.layers.note_rect("4d_add_image", b.rect);
             if b.clicked() {
                 self.tool = None;
                 self.poly = None;

@@ -44,9 +44,6 @@ pub(crate) struct Book {
     pub(super) waiting: Option<saved::Waiting>,
     /// The view to start in once a layer is selected (`--view`).
     pub(super) start_view: Option<String>,
-    /// A fixed graph to put on the first image (`--graph-demo`).
-    #[cfg(feature = "dev")]
-    pub(super) demo: Option<String>,
 }
 
 impl Book {
@@ -65,8 +62,6 @@ impl Book {
             start_with: args.layers.clone(),
             waiting: None,
             start_view: args.view.clone(),
-            #[cfg(feature = "dev")]
-            demo: args.dev.graph_demo.clone(),
         }
     }
 

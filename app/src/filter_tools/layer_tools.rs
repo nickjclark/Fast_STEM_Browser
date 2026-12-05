@@ -285,11 +285,7 @@ impl LayerPanel {
             ui.label(RichText::new(&g.title).size(12.5).color(p.text));
             ui.add_space(3.0);
         }
-        let mut rects = Vec::new();
-        let bar = tool_plots::component_bar(ui, &p, &report.scree, kept, report.suggested, g, shown.tiles.first().map_or(&[], |t| t.as_slice()), &mut rects);
-        for (name, r) in rects {
-            self.note_rect(&name, r);
-        }
+        let bar = tool_plots::component_bar(ui, &p, &report.scree, kept, report.suggested, g, shown.tiles.first().map_or(&[], |t| t.as_slice()));
         ui.add_space(8.0);
         let mut changed = false;
         match bar.pick {

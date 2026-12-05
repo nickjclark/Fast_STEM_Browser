@@ -344,12 +344,10 @@ impl LayerPanel {
                     g.first = None;
                     g.note = None;
                 }
-                self.note_rect(format_args!("gpa_{}", t.name().trim_start_matches("+ ").to_lowercase()), r.rect);
             }
             ui.separator();
             let button = if off && spots.is_some() { egui::Button::new(small("Fit").color(Color32::WHITE)).fill(p.accent) } else { egui::Button::new(small("Fit")) };
             let r = ui.add_enabled(spots.is_some(), button);
-            self.note_rect("gpa_fit", r.rect);
             fit = r.clicked();
         });
         if fit && self.gpa_fit(o) {

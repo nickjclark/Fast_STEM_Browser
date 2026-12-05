@@ -222,13 +222,6 @@ impl Gpu {
         self.ready.lock().unwrap().retain(|l| keep.contains(&gpu_id(&l)));
     }
 
-    /// Drop every channel of this file from the GPU and from the copies waiting to go there.
-    #[cfg(feature = "dev")]
-    pub fn forget(&self, key: u64) {
-        self.wanted.lock().unwrap().retain(|k| k.0 != key);
-        self.cache.lock().unwrap().retain(|k, _| k.0 != key);
-        self.ready.lock().unwrap().retain(|l| l.key != key);
-    }
 
     /// Whether this image has finished copying to the GPU.
     pub fn on_gpu(&self, id: (u64, usize)) -> bool {
@@ -621,9 +614,6 @@ impl egui_wgpu::CallbackTrait for Paint {
         let stale = r.current[self.slot].as_ref().is_none_or(|c| c.0 != id || c.1.nframes != nframes || !(being_copied || c.1.complete.load(Ordering::Relaxed)));
         if stale {
             let g = self.on_gpu(r, id, nframes);
-            if g.complete.load(Ordering::Relaxed) {
-                crate::dev::trace::image_drawn(id.0);
-            }
             if self.primary {
                 *r.uploaded.lock().unwrap() = Some((id.0, id.1, Instant::now(), g.upload_ms()));
             }
@@ -655,7 +645,6 @@ impl egui_wgpu::CallbackTrait for Paint {
                     wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
                 );
                 p.version = o.version;
-                crate::dev::trace::preview_drawn(o.version);
             }
             queue.write_buffer(&r.gpu.ubuf, r.gpu.uniform_offset(self.slot, true) as u64, bytemuck::bytes_of(&o.u));
         }

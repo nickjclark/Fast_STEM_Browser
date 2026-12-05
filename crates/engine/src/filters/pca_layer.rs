@@ -466,10 +466,6 @@ impl Filter for PatchPca {
         let k = kept(settings(v, info).components, &model);
         Ok(ToolData { tiles: tiles(&model, &refs, k, &left_out(v)), marks: Some(marks), maps: Some(maps(&model)), values, ..Default::default() })
     }
-    fn forget_kept(&self) {
-        self.fit.lock().unwrap().clear();
-        self.peaks.lock().unwrap().clear();
-    }
     fn id(&self) -> &'static str {
         "patch_pca"
     }
