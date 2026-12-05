@@ -106,18 +106,20 @@ impl VirtualDetector {
         true
     }
 
-    /// The detector on the patterns of `held` (its mean pattern places a preset), or None for
-    /// Sum, which is the whole pattern.
-    pub fn placed(v: &Params, held: &Held) -> Result<Option<DetShape>, FilterError> {
+    /// The detector on the patterns of `scan` (its held mean pattern, the pixels left out filled,
+    /// places a preset), or None for Sum, which is the whole pattern.
+    pub fn placed(v: &Params, scan: &Scan) -> Result<Option<DetShape>, FilterError> {
         let choice = Self::choice(v);
         if choice == 0 {
             return Ok(None);
         }
         if let Some(p) = Self::preset(choice) {
-            if bright_disc(&held.mean, held.det).is_none() {
+            let held = &scan.held;
+            let mean = scan.disc_mean();
+            if bright_disc(&mean, held.det).is_none() {
                 return Err(FilterError::Msg("No bright disc".into()));
             }
-            let (c, r) = disc_on(&held.mean, held.det, held.bin);
+            let (c, r) = disc_on(&mean, held.det, held.bin);
             let full = [held.det[0] * held.bin, held.det[1] * held.bin];
             return p.shape(c, r, full).map(Some).ok_or_else(|| FilterError::Msg("Beyond the pattern".into()));
         }
@@ -201,7 +203,7 @@ impl BoxDef for VirtualDetector {
             return Ok(vec![None]);
         }
         job.stop.check()?;
-        let shape = Self::placed(job.v, &scan.held)?;
+        let shape = Self::placed(job.v, scan)?;
         let (held, mask, full_size) = data_of(scan, job.pass);
         let all = held.det[0] * held.det[1];
         let det = match &shape {

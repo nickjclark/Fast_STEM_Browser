@@ -15,6 +15,7 @@ use fsb_engine::graph::{self, Absent, Asked, BoxId, Curves, Data, DataKind, Feed
 use fsb_engine::contrast::display_stats;
 use fsb_engine::filters::video::VideoJob;
 use fsb_engine::filters::{ImageInfo, Plane};
+use fsb_engine::fourd::mask::MaskSettings;
 
 use super::LayerPanel;
 use crate::picture::compare::{Came, Probe, Shows};
@@ -514,10 +515,14 @@ const PROFILES_KEPT: usize = 8;
 /// The file on screen, as the engine reads it: each channel known by the key the file's recipe
 /// knows it by, the frame the window holds handed over as it is, and anything else of the file
 /// read from it.
-fn on_screen(file: &FileId, keys: &[String], extras: &[(OutputDef, Shape)], convergence: Option<f64>, src: &Source, siblings: &[Arc<Source>], seconds: &[(FileId, Vec<(OutputDef, Shape)>)], scan: Option<usize>) -> Arc<dyn Files> {
+#[allow(clippy::too_many_arguments)]
+fn on_screen(file: &FileId, keys: &[String], extras: &[(OutputDef, Shape)], convergence: Option<f64>, mask: MaskSettings, src: &Source, siblings: &[Arc<Source>], seconds: &[(FileId, Vec<(OutputDef, Shape)>)], scan: Option<usize>) -> Arc<dyn Files> {
     let mut disk = OnDisk::new();
     if let Some(mrad) = convergence {
         disk.set_convergence(&file.path, mrad);
+    }
+    if mask.key() != 0 {
+        disk.set_mask(&file.path, mask);
     }
     tell_channels(&mut disk, file, keys, extras, src, siblings, scan);
     for (f, outs) in seconds {
@@ -586,14 +591,16 @@ impl LayerPanel {
         // A convergence angle typed for the scan makes everything from it afresh, as a pixel size set
         // by hand does for an image: the file is not read again.
         let typed = self.book.convergence.get(&src.path).copied();
-        let file = FileId { key: k.0, path: src.path.clone(), version: src.version ^ typed.map_or(0, |m| m.to_bits().rotate_left(13) | 1) };
+        // So does a change to the scan's mask.
+        let mask = self.book.masks.get(&src.path).copied().unwrap_or_default();
+        let file = FileId { key: k.0, path: src.path.clone(), version: src.version ^ typed.map_or(0, |m| m.to_bits().rotate_left(13) | 1) ^ mask.key().rotate_left(29) };
         let extras: Vec<(OutputDef, Shape)> = self.book.seconds.extras(k.0).iter().cloned().map(|(d, mut s)| {
             if let (Shape::FourD { convergence, .. }, Some(m)) = (&mut s, typed) {
                 *convergence = Some(m);
             }
             (d, s)
         }).collect();
-        let files = on_screen(&file, keys, &extras, typed, src, &self.link.siblings, &self.book.seconds.told(&base), self.scan_channel(k.0));
+        let files = on_screen(&file, keys, &extras, typed, mask, src, &self.link.siblings, &self.book.seconds.told(&base), self.scan_channel(k.0));
         let data_kind = |o: &OutRef| base.kind_at(o, &*files, Some(&file)).filter(|kind| matches!(kind, DataKind::FourD | DataKind::SpectrumImage));
         let start_data = has_start && data_kind(&points[0]).is_some();
         let lead_start = has_start && start_selected(start_apart, start_data);

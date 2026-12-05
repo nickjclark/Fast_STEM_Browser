@@ -1,13 +1,13 @@
 //! Reading a 4D file into memory: held binned to fit in half the free memory, with every pattern
 //! packed at full size beside it when there is room ([`hold_file`]), what the bar says while it
-//! goes ([`read_label`]), and the pattern pixels to leave out of full-size data ([`twin_mask_of`]).
+//! goes ([`read_label`]).
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::AtomicBool;
 
-use super::{Cube, Held, Microscope, prep, reduce};
+use super::{Cube, Held, Microscope, reduce};
 use crate::task::Stop;
 
 /// What the bar says while a 4D file is read: binning to fit in memory said, and "Finishing" once
@@ -57,17 +57,4 @@ pub(crate) fn hold_file_in(room: u64, path: &PathBuf, done: &AtomicUsize, stop: 
     let (held, parts) = cube.hold_keeping(bin, &Stop::flag(stop.clone()), done, live, Some(keep))?;
     let full = parts.map(|p| Held::full(cube.clone(), p));
     Ok((held, full))
-}
-
-/// The pattern pixels to leave out of full-size data `twin` of `cube`: the file's mask and the
-/// cross (`cross` pixels wide) at its binning, and if `hot`, the hot pixels found on its own mean
-/// pattern. Off the window's thread: finding hot pixels on a full-size pattern takes a moment.
-pub fn twin_mask_of(cube: &Cube, twin: &Held, cross: Option<usize>, hot: bool) -> Option<Vec<bool>> {
-    let file = cube.mask_binned(twin.bin, cross);
-    let hot = hot.then(|| prep::hot_pixels(&twin.mean, twin.det, 5.0));
-    match (file, hot) {
-        (Some(f), Some(h)) if f.len() == h.len() => Some(f.iter().zip(&h).map(|(a, b)| *a || *b).collect()),
-        (None, Some(h)) => Some(h),
-        (f, _) => f,
-    }
 }

@@ -386,6 +386,20 @@ mod tests {
     }
 
     #[test]
+    fn a_4d_filters_box_saved_before_heal_loads_with_heal_off() {
+        let (mut g, _) = Graph::of_file(FileSpec::Follow);
+        let mut node = boxed("prepare");
+        node.v[1] = Value::Choice(1);
+        g.add(node);
+        let mut j = Recipe::new(g).to_json(&Hooks::plain());
+        assert!(j["boxes"][1]["settings"].as_object_mut().unwrap().remove("heal").is_some());
+        let back = Recipe::from_json(&j, &Boxes::builtin(), &Hooks::plain()).unwrap();
+        let n = back.graph().nodes().iter().find(|n| matches!(&n.what, What::Box(d) if d.id() == "prepare")).unwrap();
+        assert_eq!(n.v.len(), 6);
+        assert_eq!((n.v[1].choice(), n.v[5].choice()), (1, 0));
+    }
+
+    #[test]
     fn a_line_with_a_with_wire_comes_back() {
         let mut with = layer("blend");
         let at = with.filter.params(&info()).iter().position(|d| matches!(d.kind, Kind::Level)).unwrap();

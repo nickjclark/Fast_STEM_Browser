@@ -180,6 +180,23 @@ impl LayerPanel {
         self.link.dirty = true;
     }
 
+    /// The mask's settings for the file on screen's scan: the scan is made afresh with them, and
+    /// nothing is read again.
+    pub(crate) fn set_mask(&mut self, m: fsb_engine::fourd::mask::MaskSettings) {
+        let Some(path) = self.source.as_ref().map(|s| s.path.clone()) else { return };
+        if self.book.masks.get(&path).copied().unwrap_or_default() == m {
+            return;
+        }
+        self.book.masks.insert(path, m);
+        self.book.seconds.version += 1;
+        self.link.dirty = true;
+    }
+
+    /// The mask's settings for the file on screen's scan.
+    pub(crate) fn mask_settings(&self) -> fsb_engine::fourd::mask::MaskSettings {
+        self.source.as_ref().and_then(|s| self.book.masks.get(&s.path).copied()).unwrap_or_default()
+    }
+
     /// The box the settings bar is for when it is one that is not a filter and draws its own bar.
     pub(crate) fn bar_box(&self) -> Option<(u64, BoxId)> {
         let file = self.source.as_ref()?.id.0;

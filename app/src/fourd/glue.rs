@@ -22,6 +22,7 @@ impl App {
                 Event::LookAt(file, out) => self.layers.look_at(file, out),
                 Event::AddDetector => drop(self.layers.add_live_detector()),
                 Event::SetConvergence(mrad) => self.layers.set_convergence(mrad),
+                Event::SetMask(m) => self.layers.set_mask(m),
                 Event::SaveCsv(what, text) => self.save_csv(what, text),
             }
         }

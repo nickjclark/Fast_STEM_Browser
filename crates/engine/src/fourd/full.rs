@@ -40,6 +40,8 @@ pub(crate) struct Full {
     full: [usize; 2],
     shift: Option<Arc<Vec<(i32, i32)>>>,
     bin: usize,
+    /// Left-out pixels filled from their neighbours, before moving and binning (Heal).
+    heal: Option<Arc<super::mask::Fill>>,
 }
 
 /// One core's buffers for reading full-size frames.
@@ -119,6 +121,12 @@ impl Full {
         Full { shift: Some(Arc::new(s)), ..self.clone() }
     }
 
+    /// The same frames with the pixels `fill` fills filled as each frame is read, before it is
+    /// moved or binned.
+    pub(crate) fn healed(&self, fill: Arc<super::mask::Fill>) -> Full {
+        Full { heal: Some(fill), ..self.clone() }
+    }
+
     /// Frame `i` as read (moved, binned), `det()` rows x columns. A frame that can't be read is 0s,
     /// as when the file was first read.
     pub(crate) fn frame<'a>(&self, i: usize, r: &'a mut Reader) -> &'a [f32] {
@@ -149,7 +157,7 @@ impl Full {
         }
         let shift = self.shift.as_ref().map(|s| s.get(i).copied().unwrap_or((0, 0)));
         let [dh, dw] = self.det();
-        if matches!(px, Px::U8) {
+        if matches!(px, Px::U8) && self.heal.is_none() {
             // 8-bit counts are moved and binned as bytes (binned with integer sums), and turned
             // into numbers only at the end: through floats, binning took longer than not.
             let src: &[u8] = match shift {
@@ -165,6 +173,9 @@ impl Full {
             return if self.bin == 1 { &r.f } else { &r.out };
         }
         to_f32_into(&r.bytes, px, &mut r.f);
+        if let Some(fill) = &self.heal {
+            fill.fill_in(&mut r.f);
+        }
         let src: &[f32] = match shift {
             Some((sx, sy)) => {
                 moved(&r.f, &mut r.moved, h, w, sx, sy);
@@ -210,7 +221,7 @@ impl Full {
     /// Frame `i`'s pixels `cols`, as read, into `out`. Unmoved, unbinned 8-bit frames go
     /// straight from their unpacked bytes.
     fn gather(&self, i: usize, r: &mut Reader, cols: &[u32], out: &mut [f32]) {
-        if let (None, 1, Store::Packed(p)) = (&self.shift, self.bin, &*self.store)
+        if let (None, 1, None, Store::Packed(p)) = (&self.shift, self.bin, &self.heal, &*self.store)
             && matches!(p.px, Px::U8)
         {
             {
@@ -239,7 +250,7 @@ impl Full {
             Store::Packed(p) => p.px,
             Store::File(c) => c.px,
         };
-        matches!(px, Px::U8)
+        self.heal.is_none() && matches!(px, Px::U8)
     }
 
     /// Bytes of the smallest whole numbers the frames as read fit in (moving keeps the counts,
@@ -250,6 +261,9 @@ impl Full {
             Store::Packed(p) => p.px,
             Store::File(c) => c.px,
         };
+        if self.heal.is_some() {
+            return None;
+        }
         match px {
             Px::U8 if self.bin == 1 => Some(1),
             Px::U8 if self.bin <= 16 => Some(2),
@@ -264,12 +278,12 @@ impl Full {
             Store::Packed(p) => p.px,
             Store::File(c) => c.px,
         };
-        self.shift.is_none() && self.bin == 1 && matches!(px, Px::U8)
+        self.shift.is_none() && self.bin == 1 && self.heal.is_none() && matches!(px, Px::U8)
     }
 
     /// Frame `i`'s bytes, when they can be used as they are: 8-bit counts, not moved or binned.
     pub(crate) fn bytes<'a>(&self, i: usize, r: &'a mut Reader) -> Option<&'a [u8]> {
-        if self.shift.is_some() || self.bin != 1 {
+        if self.shift.is_some() || self.bin != 1 || self.heal.is_some() {
             return None;
         }
         self.stored_bytes(i, r)
@@ -511,7 +525,7 @@ impl Held {
             Some(p) => Store::Packed(p),
             None => Store::File(cube),
         };
-        let full = Full { store: Arc::new(store), full: det, shift: None, bin: 1 };
+        let full = Full { store: Arc::new(store), full: det, shift: None, bin: 1, heal: None };
         let totals = (parts.totals.len() == scan[0] * scan[1]).then_some(parts.totals);
         Held { id: crate::ResultId::fresh(), scan, det, bin: 1, mean: parts.mean, data: HeldData::Full(full), unread: (0, None), totals }
     }

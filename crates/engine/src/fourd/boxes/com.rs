@@ -118,7 +118,7 @@ impl BoxDef for CentreOfMass {
         }
         job.stop.check()?;
         let failed = |e: String| if job.stop.stale() { FilterError::Cancelled } else { FilterError::Msg(e) };
-        let shape = VirtualDetector::placed(job.v, &scan.held)?;
+        let shape = VirtualDetector::placed(job.v, scan)?;
         let (held, mask, _) = data_of(scan, job.pass);
         let area = match &shape {
             Some(s) => s.pixels(held.det, held.bin, mask),
@@ -128,7 +128,7 @@ impl BoxDef for CentreOfMass {
         let b = held.bin as f64;
         let centre = match &shape {
             Some(DetShape::Ring { c, .. }) => [c[0] / b, c[1] / b],
-            _ => bright_disc(&held.mean, held.det).map_or([held.det[1] as f64 / 2.0, held.det[0] as f64 / 2.0], |(c, _)| c),
+            _ => bright_disc(&crate::fourd::mask::mean_without(&held.mean, held.det, mask), held.det).map_or([held.det[1] as f64 / 2.0, held.det[0] as f64 / 2.0], |(c, _)| c),
         };
         let centre_bits = if self.quadrants { [centre[0].to_bits(), centre[1].to_bits()] } else { [0, 0] };
         let last = job.kept.get::<Last>();

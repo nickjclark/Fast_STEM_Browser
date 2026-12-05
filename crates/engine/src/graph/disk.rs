@@ -14,10 +14,12 @@ use super::def::OutputDef;
 use super::graph::{FileId, Files, channel_keys};
 use super::read::Read;
 use crate::formats::{self, FourD};
-use crate::fourd::read::{hold_file, twin_mask_of};
+use crate::fourd::mask::{MaskSettings, scan_marks};
+use crate::fourd::read::hold_file;
 use crate::fourd::{Cube, Held as Patterns, Microscope};
 use crate::filters::{ImageInfo, Plane, PlaneData};
 use crate::reader;
+use crate::task::Stop;
 use crate::spectrum::{item_name, kind_label, limit};
 use crate::spectrum::{Control, EelsSignal, LossKind, Spatial, SpatialSource};
 
@@ -147,6 +149,8 @@ pub struct OnDisk {
     hand: Vec<(PathBuf, f64, (usize, usize))>,
     /// Convergence semi-angles set by hand, in mrad, by file.
     convergence: Vec<(PathBuf, f64)>,
+    /// The mask's settings for a file's scan, where they are not the defaults.
+    masks: Vec<(PathBuf, MaskSettings)>,
     /// Read frames in batches, for work that goes through every frame (a save).
     ahead: bool,
     /// What files not told about were found to have.
@@ -246,6 +250,11 @@ impl OnDisk {
     /// that, whatever its record says.
     pub fn set_convergence(&mut self, path: &Path, mrad: f64) {
         self.convergence.push((path.to_path_buf(), mrad));
+    }
+
+    /// The mask's settings for a file's scan.
+    pub fn set_mask(&mut self, path: &Path, m: MaskSettings) {
+        self.masks.push((path.to_path_buf(), m));
     }
 
     /// One frame of channel `ch` of the file at `path`. A channel with a single image gives it
@@ -423,10 +432,13 @@ impl Files for OnDisk {
             }
         };
         let mic = self.microscope_of(path, &cube, said);
-        let cross = (cube.quad && cube.mask.is_none()).then_some(1);
-        let left_out = twin_mask_of(&cube, &held, cross, false).map(Arc::new);
-        let left_out_full = full.as_ref().and_then(|f| twin_mask_of(&cube, f, cross, false)).map(Arc::new);
-        Ok(Scan { held, full, left_out, left_out_full, cross, cube, microscope: Arc::new(mic) })
+        // The mask, on from the start: the file's, the cross, hot and blinking pixels.
+        let settings = self.masks.iter().rev().find(|m| m.0 == *path).map_or_else(MaskSettings::default, |m| m.1);
+        let finest = full.as_ref().unwrap_or(&held);
+        let (cross, marks) = scan_marks(&cube, finest, &settings, &Stop::flag(read.flag().clone()));
+        let left_out = marks.as_ref().and_then(|m| m.on(held.det, held.bin)).map(Arc::new);
+        let left_out_full = full.as_ref().and_then(|f| marks.as_ref().and_then(|m| m.on(f.det, f.bin))).map(Arc::new);
+        Ok(Scan { held, full, left_out, left_out_full, marks: marks.map(Arc::new), cross, cube, microscope: Arc::new(mic) })
     }
 
     fn spectrum_image(&self, file: &FileId, output: &str, read: &Read) -> Result<Arc<EelsSignal>, String> {
