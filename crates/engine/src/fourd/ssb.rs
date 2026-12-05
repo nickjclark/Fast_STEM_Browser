@@ -540,6 +540,28 @@ pub fn guess(prep: &Prepared, optics: &Optics, stop: &Stop, report: &dyn Fn(f32)
     Ok(to_optics(best))
 }
 
+/// How strong the SSB signal is with these optics (what [`guess`] makes largest), over the scan
+/// frequencies where the discs overlap.
+pub fn strength(prep: &Prepared, optics: &Optics, stop: &Stop) -> Result<f64, String> {
+    signal(prep, optics, &frequencies(prep, optics, 1.0, 3), stop)
+}
+
+/// [`guess`] from each of `starts`, the one with the strongest signal kept: a start far from the
+/// truth (an astigmatism the guess does not agree with, say) can leave it at a weaker optimum.
+/// `report` is told how far it has got (0 to 1).
+pub fn guess_from(prep: &Prepared, starts: &[Optics], stop: &Stop, report: &dyn Fn(f32)) -> Result<Optics, String> {
+    let n = starts.len().max(1) as f32;
+    let mut best: Option<(f64, Optics)> = None;
+    for (i, start) in starts.iter().enumerate() {
+        let found = guess(prep, start, stop, &|f| report((i as f32 + f) / n))?;
+        let s = strength(prep, &found, stop)?;
+        if best.as_ref().is_none_or(|b| s > b.0) {
+            best = Some((s, found));
+        }
+    }
+    best.map(|b| b.1).ok_or_else(|| "nothing to guess from".to_string())
+}
+
 /// The point near `start` where `f` is largest, by a simplex search (Nelder and Mead) starting
 /// `step` across and stopping when it is `tol` across.
 fn simplex(start: [f64; 3], step: f64, tol: f64, f: &dyn Fn([f64; 3]) -> Result<f64, String>) -> Result<[f64; 3], String> {

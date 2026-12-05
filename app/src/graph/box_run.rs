@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use eframe::egui::{self, RichText};
 use fsb_engine::graph::{BoxDef, BoxId, Curves, Image, Runs, What};
-use fsb_engine::filters::{Kind, Params, Value};
+use fsb_engine::filters::{Params, Value};
 
 use super::asking::{Asking, CompNow};
 use super::{LayerPanel, Touched};
@@ -174,7 +174,7 @@ impl LayerPanel {
             let defs = def.params(&vec![Vec::new(); def.inputs().len()]);
             let mut now = v;
             for (i, found) in &report.values {
-                if *i != button && matches!(defs.get(*i).map(|d| &d.kind), Some(Kind::Num { .. })) && *i < now.len() {
+                if *i != button && defs.get(*i).is_some_and(|d| def.button_writes(*i, &d.kind)) && *i < now.len() {
                     now[*i] = Value::Num(*found);
                 }
             }

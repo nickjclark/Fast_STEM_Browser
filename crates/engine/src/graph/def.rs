@@ -232,6 +232,12 @@ pub trait BoxDef: Send + Sync {
     fn button(&self) -> Option<(usize, &'static str)> {
         None
     }
+    /// Whether the run the button asked for writes setting `i` with the value it reports (SSB's
+    /// Guess: what it found). By default each number: what an Auto setting reports is only what
+    /// Auto took.
+    fn button_writes(&self, _i: usize, kind: &crate::filters::Kind) -> bool {
+        matches!(kind, crate::filters::Kind::Num { .. })
+    }
     /// What the button says that brings the box's tool beside the picture, if the box has one:
     /// "Edit detector".
     fn edit_label(&self) -> Option<&'static str> {

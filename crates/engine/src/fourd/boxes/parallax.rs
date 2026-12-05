@@ -1,14 +1,17 @@
 //! The Parallax box: tilt-corrected bright field, the bright disc's pixels' images moved back by
-//! the shifts the defocus gives them and added, on a grid finer than the scan.
+//! the shifts the defocus gives them and added, on a grid finer than the scan. The shifts are
+//! fitted (Standard or Sharpest), and given as the optics SSB uses: defocus, astigmatism, turn and
+//! mirroring, each of which can be typed in place of the fitted one.
 
 use std::sync::Arc;
 
 use super::detector::{VirtualDetector, data_of, step_of};
-use super::reporting;
-use crate::fourd::parallax::{self, Aligned};
+use super::{optics, reporting};
 use crate::fourd::bright_disc;
+use crate::fourd::parallax::{self, Aligned, Method};
+use crate::fourd::ssb::Optics;
 use crate::graph::{BoxDef, Data, DataKind, Feed, Image, In, InputDef, Job, Made, OutputDef, Part, Pass, Runs, Scan, Shape, Values};
-use crate::filters::{FilterError, ImageInfo, Kind, ParamDef, Params, Quality, Value};
+use crate::filters::{FilterError, ImageInfo, Kind, ParamDef, Params, Quality, Unit, Value};
 use crate::ResultId;
 
 /// A scan's bright field corrected for the beam's tilt across the disc, upsampled.
@@ -19,7 +22,33 @@ impl Parallax {
     pub const IMAGE: &'static str = "image";
     /// The places of its settings.
     pub const UPSAMPLE: usize = 0;
+    pub const METHOD: usize = 1;
+    pub const SMOOTH: usize = 2;
+    pub const DEFOCUS: usize = 3;
+    pub const A1: usize = 4;
+    pub const A1_ANGLE: usize = 5;
+    pub const TURN: usize = 6;
+    pub const MIRROR: usize = 7;
     const FACTORS: [usize; 3] = [1, 2, 4];
+    const METHODS: &'static [&'static str] = &["Standard", "Sharpest"];
+
+    fn method(v: &Params) -> Method {
+        if v.get(Self::METHOD).is_some_and(|v| v.choice() == 1) { Method::Sharpest } else { Method::Standard }
+    }
+
+    fn smoothing(v: &Params) -> f64 {
+        v.get(Self::SMOOTH).map_or(optics::SMOOTH_PM, |v| v.num()).max(0.0)
+    }
+
+    /// Whether the settings are those the 4D boxes share the alignment of (see `optics`).
+    fn shared(v: &Params) -> bool {
+        Self::method(v) == Method::Standard && Self::smoothing(v) == optics::SMOOTH_PM
+    }
+
+    /// A setting typed in, or None when it is Auto.
+    fn typed(v: &Params, i: usize) -> Option<f64> {
+        v.get(i).map(|v| v.num()).filter(|n| !n.is_nan())
+    }
 
     fn upsample(v: &Params) -> usize {
         Self::FACTORS[v.get(Self::UPSAMPLE).map_or(1, |v| v.choice()).min(Self::FACTORS.len() - 1)]
@@ -30,24 +59,63 @@ impl Parallax {
         VirtualDetector::info([scan[0] * u, scan[1] * u], step.map(|(s, unit)| (s / u as f64, unit)), "Parallax")
     }
 
-    /// What the fitted shifts say, for the box's note: the defocus and astigmatism when the
-    /// convergence angle and scan step are known, and the turn.
-    fn note(a: &Aligned, scan: &Scan) -> String {
-        let step_nm = step_of(scan).and_then(|(s, unit)| match unit.as_str() {
-            "nm" => Some(s),
-            "pm" => Some(s * 1e-3),
-            "Å" => Some(s * 0.1),
-            "µm" | "um" => Some(s * 1e3),
-            _ => None,
-        });
-        let semi = scan.microscope.semi_angle;
-        let (rad_per_px, step) = (semi.map(|s| s / a.radius), step_nm.unwrap_or(1.0));
-        let f = a.found(rad_per_px.unwrap_or(1.0), step);
-        let mirror = if f.mirror { ", mirrored" } else { "" };
-        match (rad_per_px, step_nm) {
-            (Some(_), Some(_)) => format!("Defocus {:.1} nm, astigmatism {:.1} nm, turn {:.0}°{mirror}", f.defocus, f.astig, f.turn),
-            _ => format!("Turn {:.0}°{mirror}; defocus needs the convergence angle and scan step", f.turn),
+    /// The shift matrix to use and the optics it says: with the shared settings, the optics the 4D
+    /// boxes share; else the box's own fit; with any typed setting in place of those. And the
+    /// settings that were Auto with the values they took.
+    fn chosen(v: &Params, first: &First, scan: &Scan) -> Result<([[f64; 2]; 2], Option<Optics>, Vec<(usize, f64)>), FilterError> {
+        let a = &first.aligned;
+        let typed: Vec<(usize, f64)> = [Self::DEFOCUS, Self::A1, Self::A1_ANGLE, Self::TURN].into_iter().filter_map(|i| Self::typed(v, i).map(|n| (i, n))).collect();
+        let Some(base) = optics::base(scan) else {
+            if !typed.is_empty() {
+                return Err(FilterError::Msg("Needs the convergence angle and scan step".into()));
+            }
+            return Ok((first.shared.as_ref().filter(|f| f.fits).map_or(a.m, |f| f.m), None, Vec::new()));
+        };
+        let auto = match &first.shared {
+            Some(f) => f.optics(&base),
+            None => a.optics(&base),
+        };
+        let mut o = auto;
+        let mut told = Vec::new();
+        for (i, now) in [(Self::DEFOCUS, &mut o.defocus), (Self::A1, &mut o.astig.0), (Self::A1_ANGLE, &mut o.astig.1), (Self::TURN, &mut o.turn.0)] {
+            match Self::typed(v, i) {
+                Some(n) => *now = n,
+                None => told.push((i, *now)),
+            }
         }
+        if Self::typed(v, Self::TURN).is_some() {
+            o.turn.1 = v.get(Self::MIRROR).is_some_and(|v| v.choice() & 1 == 1);
+        } else {
+            told.push((Self::MIRROR, o.turn.1 as u8 as f64));
+        }
+        let own = typed.is_empty() && first.shared.as_ref().is_none_or(|f| f.fits);
+        let m = if own { first.shared.as_ref().map_or(a.m, |f| f.m) } else { parallax::shifts_of(&o, base.semi_angle / a.radius) };
+        Ok((m, Some(o), told))
+    }
+
+    /// The optics for the box's note, as SSB's settings name them; and, when the standard
+    /// method's shifts are scattered far from the fit (thick crystals, where each part of the disc
+    /// sees a different image), how far, and where the optics came from instead.
+    fn note(o: Option<&Optics>, first: &First) -> String {
+        let a = &first.aligned;
+        let warn = match &first.shared {
+            Some(f) if !f.fits && f.spread <= parallax::SCATTERED => "; shifts too small to give the turn: turn from the centre of mass, defocus from SSB's guess".to_string(),
+            Some(f) if !f.fits => format!("; shifts don't fit ({:.0} px): turn from the centre of mass, defocus from SSB's guess", f.spread),
+            None if a.method == Method::Standard => {
+                let (spread, fits) = a.fits();
+                if fits { String::new() } else { format!("; shifts don't fit ({spread:.0} px)") }
+            }
+            _ => String::new(),
+        };
+        let text = match o {
+            Some(o) => format!("Defocus {:.1} nm, A1 {:.1} nm at {:.0}°, turn {:.0}°{}", o.defocus, o.astig.0, o.astig.1, o.turn.0, if o.turn.1 { ", mirrored" } else { "" }),
+            None => {
+                let m = first.shared.as_ref().filter(|f| f.fits).map_or(a.m, |f| f.m);
+                let o = parallax::optics_of(m, 1.0, &Optics { wavelength: 1.0, semi_angle: 1.0, step: 1.0, turn: (0.0, false), defocus: 0.0, astig: (0.0, 0.0), trefoil: (0.0, 0.0), cs: 0.0 });
+                format!("Turn {:.0}°{}; defocus needs the convergence angle and scan step", o.turn.0, if o.turn.1 { ", mirrored" } else { "" })
+            }
+        };
+        text + &warn
     }
 }
 
@@ -55,7 +123,11 @@ impl Parallax {
 struct First {
     held: ResultId,
     mask: Option<Vec<bool>>,
+    method: Method,
+    settings: parallax::Standard,
     aligned: Arc<Aligned>,
+    /// With the shared settings, the optics the 4D boxes share for these patterns.
+    shared: Option<Arc<optics::Found>>,
 }
 
 /// What the box keeps: the alignment of the binned patterns and of the full-size ones, so a new
@@ -73,33 +145,52 @@ impl Last {
 
 impl Parallax {
     /// The alignment of one copy of the patterns: the one kept if it is for these patterns and
-    /// pixels left out, else made.
-    /// For the full-size patterns, the binned ones' shifts start the search.
+    /// pixels left out, else made: with the shared settings, the one the 4D boxes share (with
+    /// SSB's guess made when its shifts don't fit); else its own, the full-size search starting
+    /// from the binned one's shifts.
     fn first_step(&self, job: &Job, scan: &Scan, full: bool, last: &Last) -> Result<Arc<First>, FilterError> {
         let (held, mask, _) = data_of(scan, if full { Pass::Full } else { Pass::Quick });
-        if let Some(f) = last.first[full as usize].as_ref().filter(|f| f.held == held.id() && f.mask.as_deref() == mask) {
+        let (method, settings) = (Self::method(job.v), optics::standard(scan, Self::smoothing(job.v)));
+        let shared = Self::shared(job.v);
+        let same = |f: &&Arc<First>| f.method == method && (method == Method::Sharpest || f.settings == settings) && f.shared.is_some() == shared;
+        if let Some(f) = last.first[full as usize].as_ref().filter(|f| f.held == held.id() && f.mask.as_deref() == mask && same(f)) {
             return Ok(f.clone());
         }
         let failed = |e: String| if job.stop.stale() { FilterError::Cancelled } else { FilterError::Msg(e) };
-        let (c, r) = bright_disc(&crate::fourd::mask::mean_without(&held.mean, held.det, mask), held.det).ok_or_else(|| FilterError::Msg("No bright disc".into()))?;
         let (stop, progress, note) = (job.stop, job.progress, job.note);
-        let seed = last.first[0].as_ref().filter(|_| full).map(|q| {
+        if shared {
+            let (found, aligned) = reporting(progress, note, || optics::found(scan, full, true, stop)).map_err(failed)?;
+            let aligned = aligned.ok_or_else(|| FilterError::Msg(found.failed.clone().unwrap_or_else(|| "No alignment".into())))?;
+            if let Some(base) = optics::base(scan).filter(|b| found.needs_guess(b)) {
+                reporting(progress, note, || {
+                    let prep = optics::prepare_quick(scan, stop)?;
+                    found.guess_with(&prep, &base, stop, &|fr| crate::fourd::report(fr, "Guessing the probe"))
+                })
+                .map_err(failed)?;
+            }
+            return Ok(Arc::new(First { held: held.id(), mask: mask.map(|m| m.to_vec()), method, settings, aligned, shared: Some(found) }));
+        }
+        let (c, r) = bright_disc(&crate::fourd::mask::mean_without(&held.mean, held.det, mask), held.det).ok_or_else(|| FilterError::Msg("No bright disc".into()))?;
+        let seed = last.first[0].as_ref().filter(|q| full && same(q)).map(|q| {
             let k = held.bin as f64 / scan.held.bin as f64;
             q.aligned.m.map(|row| row.map(|v| v * k))
         });
-        let aligned = reporting(progress, note, || parallax::align(held, c, r, mask, seed, stop)).map_err(failed)?;
-        Ok(Arc::new(First { held: held.id(), mask: mask.map(|m| m.to_vec()), aligned: Arc::new(aligned) }))
+        let aligned = reporting(progress, note, || parallax::align_with(held, c, r, mask, method, &settings, seed, stop)).map_err(failed)?;
+        Ok(Arc::new(First { held: held.id(), mask: mask.map(|m| m.to_vec()), method, settings, aligned: Arc::new(aligned), shared: None }))
     }
 
-    fn made(&self, job: &Job, scan: &Scan, first: &First, u: usize) -> Made {
+    fn made(&self, job: &Job, scan: &Scan, first: &First, u: usize) -> Result<Made, FilterError> {
         let a = &first.aligned;
+        let (m, optics, told) = Self::chosen(job.v, first, scan)?;
         let info = Arc::new(Self::info(a.scan, step_of(scan), u));
         let (w, h) = (info.w, info.h);
-        let data = a.render(u);
+        let data = a.render_by(m, u);
         if let Some(s) = job.slow {
-            s.lock().unwrap().text = Self::note(a, scan);
+            let mut s = s.lock().unwrap();
+            s.text = Self::note(optics.as_ref(), first);
+            s.values = told;
         }
-        vec![Some(Data::Image(Image { data: data.into(), w, h, frames: 1, part: Part::whole(w, h, 1), info, values: Values::counts() }))]
+        Ok(vec![Some(Data::Image(Image { data: data.into(), w, h, frames: 1, part: Part::whole(w, h, 1), info, values: Values::counts() }))])
     }
 }
 
@@ -120,7 +211,17 @@ impl BoxDef for Parallax {
         vec![OutputDef { key: Self::IMAGE.to_string(), name: "Image".to_string(), kind: DataKind::Image }]
     }
     fn params(&self, _: &[Vec<Feed>]) -> Vec<ParamDef> {
-        vec![ParamDef { label: "Upsample", kind: Kind::Choice(&["1", "2", "4"]), default: Value::Choice(1), show_if: None }]
+        let auto = |min: f64, max: f64, unit: &'static str| Kind::Auto { min, max, log: false, int: false, unit: Unit::Text(unit) };
+        vec![
+            ParamDef { label: "Upsample", kind: Kind::Choice(&["1", "2", "4"]), default: Value::Choice(1), show_if: None },
+            ParamDef { label: "Method", kind: Kind::Choice(Self::METHODS), default: Value::Choice(0), show_if: None },
+            ParamDef { label: "Smoothing", kind: Kind::Num { min: 0.0, max: 1000.0, log: false, int: false, unit: Unit::Text("pm") }, default: Value::Num(optics::SMOOTH_PM), show_if: Some((Self::METHOD, &[0])) },
+            ParamDef { label: "Defocus", kind: auto(-1000.0, 1000.0, "nm"), default: Value::Num(f64::NAN), show_if: None },
+            ParamDef { label: "A1", kind: auto(0.0, 1000.0, "nm"), default: Value::Num(f64::NAN), show_if: None },
+            ParamDef { label: "A1 angle", kind: auto(-180.0, 180.0, "°"), default: Value::Num(f64::NAN), show_if: None },
+            ParamDef { label: "Turn", kind: auto(0.0, 360.0, "°"), default: Value::Num(f64::NAN), show_if: None },
+            ParamDef { label: "Mirror", kind: Kind::Flags(&["Mirror"]), default: Value::Choice(0), show_if: None },
+        ]
     }
     fn shapes(&self, v: &Params, inputs: &[Vec<Feed>]) -> Vec<Shape> {
         vec![match inputs.first().and_then(|w| w.first()).map(|f| &f.shape) {
@@ -144,7 +245,7 @@ impl BoxDef for Parallax {
         last.first[0] = Some(first.clone());
         job.kept.put(last.bytes(), Last { first: last.first.clone() });
         job.stop.check()?;
-        let made = self.made(job, scan, &first, u);
+        let made = self.made(job, scan, &first, u)?;
         let two = job.pass == Pass::Full && scan.full.as_ref().is_some_and(|f| f.det != scan.held.det);
         if !two {
             return Ok(made);
@@ -154,16 +255,26 @@ impl BoxDef for Parallax {
         let full = self.first_step(job, scan, true, &last)?;
         last.first[1] = Some(full.clone());
         job.kept.put(last.bytes(), Last { first: last.first.clone() });
-        let made = self.made(job, scan, &full, u);
+        let made = self.made(job, scan, &full, u)?;
         emit(made.clone(), Quality::Complete);
         Ok(made)
     }
 
     fn summary(&self, v: &Params, _: &[Vec<Feed>]) -> String {
-        match Self::upsample(v) {
-            1 => String::new(),
-            u => format!("Upsample {u}"),
+        let mut s: Vec<String> = Vec::new();
+        if Self::method(v) == Method::Sharpest {
+            s.push("Sharpest".into());
         }
+        if let u @ 2.. = Self::upsample(v) {
+            s.push(format!("Upsample {u}"));
+        }
+        if let Some(d) = Self::typed(v, Self::DEFOCUS) {
+            s.push(format!("Defocus {d:.1} nm"));
+        }
+        if let Some(t) = Self::typed(v, Self::TURN) {
+            s.push(format!("Turn {t:.0}°{}", if v.get(Self::MIRROR).is_some_and(|v| v.choice() & 1 == 1) { ", Mirror" } else { "" }));
+        }
+        s.join(", ")
     }
     fn follows(&self) -> Option<usize> {
         Some(0)
@@ -185,12 +296,17 @@ mod tests {
     use crate::filters::{NoChannels, SlowReport, Stop};
 
     fn run_on(scan: &Scan, u: usize, pass: Pass, kept: &Slot, report: Option<&Mutex<SlowReport>>) -> (Result<Made, FilterError>, Vec<(Quality, Made)>) {
-        let v: Params = vec![Value::Choice(Parallax::FACTORS.iter().position(|f| *f == u).unwrap())];
+        let mut v: Params = Parallax.params(&[]).into_iter().map(|d| d.default).collect();
+        v[Parallax::UPSAMPLE] = Value::Choice(Parallax::FACTORS.iter().position(|f| *f == u).unwrap());
+        run_with(scan, &v, pass, kept, report)
+    }
+
+    fn run_with(scan: &Scan, v: &Params, pass: Pass, kept: &Slot, report: Option<&Mutex<SlowReport>>) -> (Result<Made, FilterError>, Vec<(Quality, Made)>) {
         let none = Vec::new();
         let wired = vec![vec![Wired { data: In::One(Data::FourD(scan.clone())), v: &none }]];
         let (stop, progress, note) = (Stop::never(), AtomicU32::new(0), Mutex::new(None));
         let mut seen = Vec::new();
-        let made = Parallax.run(&Job { inputs: &wired, v: &v, wanted: &[true], pass, frame: 0, stop: &stop, progress: &progress, note: &note, slow: report, channels: &NoChannels, kept, room: &|_| true }, &mut |m, q| seen.push((q, m)));
+        let made = Parallax.run(&Job { inputs: &wired, v, wanted: &[true], pass, frame: 0, stop: &stop, progress: &progress, note: &note, slow: report, channels: &NoChannels, kept, room: &|_| true }, &mut |m, q| seen.push((q, m)));
         (made, seen)
     }
 
@@ -217,12 +333,29 @@ mod tests {
         assert_eq!((got.w, got.h), (96, 96));
         assert!((got.info.scale.unwrap() - 0.05).abs() < 1e-12 && got.info.unit == "nm");
         let (c, r) = bright_disc(&held.mean, held.det).unwrap();
-        let a = parallax::align(&held, c, r, None, None, &Stop::never()).unwrap();
+        let a = parallax::align_with(&held, c, r, None, Method::Standard, &optics::standard(&scan, optics::SMOOTH_PM), None, &Stop::never()).unwrap();
         let want = a.render(2);
         assert!(got.data.iter().zip(&want).all(|(x, y)| (x - y).abs() <= 1e-4 * y.abs().max(1.0)));
-        let f = a.found(0.02 / r, 0.1);
-        assert!((f.defocus - 20.0).abs() < 1.5 && (f.turn - 30.0).abs() < 1.0, "{f:?}");
-        assert_eq!(report.lock().unwrap().text, format!("Defocus {:.1} nm, astigmatism {:.1} nm, turn {:.0}°", f.defocus, f.astig, f.turn));
+        // The fitted optics, the turn given as the fit's or 180 degrees on, near the centre of
+        // mass's, the settings left on Auto told what they took, and the note saying them.
+        let f = a.optics(&optics::base(&scan).unwrap());
+        assert!((f.defocus.abs() - 20.0).abs() < 1.5 && (f.turn.0 - 30.0).abs() < 1.0 && !f.turn.1, "{f:?}");
+        let told = report.lock().unwrap().values.clone();
+        let flipped = (told[3].1 - f.turn.0 - 180.0).abs() < 1e-9;
+        let f = if flipped { parallax::near_turn(f, f.turn.0 + 180.0) } else { f };
+        assert_eq!(told, vec![(Parallax::DEFOCUS, f.defocus), (Parallax::A1, f.astig.0), (Parallax::A1_ANGLE, f.astig.1), (Parallax::TURN, f.turn.0), (Parallax::MIRROR, 0.0)]);
+        assert_eq!(report.lock().unwrap().text, format!("Defocus {:.1} nm, A1 {:.1} nm at {:.0}°, turn {:.0}°", f.defocus, f.astig.0, f.astig.1, f.turn.0));
+        // A defocus typed in is used in place of the fitted one: the image is the one its shifts
+        // give, and the other settings still say what was fitted.
+        let mut v: Params = Parallax.params(&[]).into_iter().map(|d| d.default).collect();
+        v[Parallax::DEFOCUS] = Value::Num(0.5 * f.defocus);
+        let report = Mutex::new(SlowReport::default());
+        let (made, _) = run_with(&scan, &v, Pass::Full, &kept, Some(&report));
+        let typed = parallax::shifts_of(&Optics { defocus: 0.5 * f.defocus, ..f }, 0.02 / r);
+        assert!((typed[0][0] + typed[1][1] - 0.5 * (a.m[0][0] + a.m[1][1])).abs() < 1e-9);
+        let want = a.render_by(typed, 2);
+        assert!(image(made.unwrap()).data.iter().zip(&want).all(|(x, y)| (x - y).abs() <= 1e-4 * y.abs().max(1.0)));
+        assert!(!report.lock().unwrap().values.iter().any(|q| q.0 == Parallax::DEFOCUS));
         // Another upsampling: the alignment is the one kept.
         let kept_one = kept.get::<Last>().unwrap().first[0].clone().unwrap();
         let (made, _) = run_on(&scan, 4, Pass::Full, &kept, None);
@@ -246,7 +379,7 @@ mod tests {
         let b = Boxes::builtin().get("parallax").expect("registered");
         assert_eq!((b.name(), b.group(), b.follows(), b.main_input(), b.runs(&Vec::new())), ("Parallax", "4D", Some(0), None, Runs::Background));
         assert_eq!(b.outputs(&Vec::new(), &[])[0].name, "Image");
-        assert_eq!(b.params(&[]).iter().map(|d| d.label).collect::<Vec<_>>(), ["Upsample"]);
+        assert_eq!(b.params(&[]).iter().map(|d| d.label).collect::<Vec<_>>(), ["Upsample", "Method", "Smoothing", "Defocus", "A1", "A1 angle", "Turn", "Mirror"]);
         let v: Params = b.params(&[]).into_iter().map(|d| d.default).collect();
         assert_eq!(b.summary(&v, &[]), "Upsample 2");
         let feed = vec![vec![Feed { shape: Shape::FourD { scan: [8, 8], det: [16, 16], scan_step: Some((0.5, "nm".into())), det_step: None, convergence: None, kv: None, quad: false }, v: Vec::new() }]];

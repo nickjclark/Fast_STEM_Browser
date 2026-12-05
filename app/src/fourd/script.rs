@@ -639,7 +639,7 @@ fn box_steps() -> Vec<Act> {
         Check("Guess is counted in the box's settings and what it found is written into them", |a, _| {
             let Some(s) = box_of(a, "ssb") else { return false };
             let count = matches!(setting(a, s, Ssb::GUESS), Some(Value::Weights(w)) if w.first() == Some(&1.0));
-            let found = [Ssb::DEFOCUS, Ssb::A1, Ssb::A2, Ssb::CS].iter().any(|i| setting(a, s, *i).is_some_and(|v| v.num() != 0.0));
+            let found = [Ssb::DEFOCUS, Ssb::A1, Ssb::A2, Ssb::CS].iter().any(|i| setting(a, s, *i).is_some_and(|v| v.num() != 0.0 && !v.num().is_nan()));
             count && found
         }),
         Events(key(egui::Key::Z, true)),
@@ -648,7 +648,8 @@ fn box_steps() -> Vec<Act> {
         Check("one Undo takes back what the guess wrote and nothing else", |a, _| {
             let Some(s) = box_of(a, "ssb") else { return false };
             let count = matches!(setting(a, s, Ssb::GUESS), Some(Value::Weights(w)) if w.first() == Some(&1.0));
-            let back = [Ssb::DEFOCUS, Ssb::A1, Ssb::A2, Ssb::CS].iter().all(|i| setting(a, s, *i).is_some_and(|v| v.num() == 0.0));
+            // Defocus and A1 back on Auto, A2 and Cs at 0.
+            let back = [Ssb::DEFOCUS, Ssb::A1].iter().all(|i| setting(a, s, *i).is_some_and(|v| v.num().is_nan())) && [Ssb::A2, Ssb::CS].iter().all(|i| setting(a, s, *i).is_some_and(|v| v.num() == 0.0));
             count && back
         }),
         // A pattern's profiles: Mean pattern, then Pattern profile, shown as a plot.
